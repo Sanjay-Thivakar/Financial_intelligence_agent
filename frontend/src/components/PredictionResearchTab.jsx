@@ -67,38 +67,56 @@ export default function PredictionResearchTab({
     let isCurrent = true;
     setLoadingRuntime(true);
     setRuntimeError('');
+    setPrediction(null);
+    setDecision(null);
 
-    Promise.all([
-      fetch('/api/models/predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticker: selectedTicker,
-          as_of_date: asOfDate || undefined,
-          model_id: runtimeModelId,
-        }),
-      }).then((r) => r.json()),
-      fetch('/api/models/decision', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker: selectedTicker, as_of_date: asOfDate || undefined }),
-      }).then((r) => r.json()),
-    ])
-      .then(([predData, decData]) => {
+    const runInference = async () => {
+      try {
+        const predRes = await fetch('/api/models/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticker: selectedTicker,
+            as_of_date: asOfDate ? asOfDate.trim() : undefined,
+            model_id: runtimeModelId,
+          }),
+        });
+        const predData = await predRes.json();
         if (isCurrent) {
           setPrediction(predData);
-          setDecision(decData);
+          if (predData.status === 'failed') {
+            setRuntimeError(predData.message || 'Pipeline execution failed at one or more layers.');
+          }
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (isCurrent) {
-          console.error('Error requesting prediction & decision:', err);
-          setRuntimeError('Failed to connect to runtime inference API endpoint.');
+          console.error('Error fetching prediction:', err);
+          setPrediction(null);
+          setRuntimeError(`Runtime inference endpoint connection failed: ${err.message || 'Unknown error'}`);
         }
-      })
-      .finally(() => {
+      }
+
+      try {
+        const decRes = await fetch('/api/models/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticker: selectedTicker,
+            as_of_date: asOfDate ? asOfDate.trim() : undefined,
+          }),
+        });
+        if (decRes.ok) {
+          const decData = await decRes.json();
+          if (isCurrent) setDecision(decData);
+        }
+      } catch (decErr) {
+        console.warn('Decision endpoint omitted or failed:', decErr);
+      } finally {
         if (isCurrent) setLoadingRuntime(false);
-      });
+      }
+    };
+
+    runInference();
 
     return () => {
       isCurrent = false;
@@ -179,64 +197,105 @@ export default function PredictionResearchTab({
     };
   }, [selectedTicker, selectedModel, selectedFold]);
 
-  const handleRunManualInference = (e) => {
-    e.preventDefault();
-    if (!selectedTicker) return;
+  const handleRunManualInference = async (e) => {
+    if (e) e.preventDefault();
+    if (!selectedTicker || loadingRuntime) return;
     setLoadingRuntime(true);
     setRuntimeError('');
-    Promise.all([
-      fetch('/api/models/predict', {
+    setPrediction(null);
+    setDecision(null);
+
+    try {
+      const predRes = await fetch('/api/models/predict', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ticker: selectedTicker,
-          as_of_date: asOfDate || undefined,
+          as_of_date: asOfDate ? asOfDate.trim() : undefined,
           model_id: runtimeModelId,
         }),
-      }).then((r) => r.json()),
-      fetch('/api/models/decision', {
+      });
+      const predData = await predRes.json();
+      setPrediction(predData);
+
+      if (!predRes.ok && predData.detail) {
+        setRuntimeError(typeof predData.detail === 'string' ? predData.detail : JSON.stringify(predData.detail));
+      } else if (predData.status === 'failed') {
+        setRuntimeError(predData.message || 'Pipeline execution failed at one or more layers.');
+      }
+    } catch (err) {
+      console.error('Error executing runtime inference:', err);
+      setPrediction(null);
+      setRuntimeError(`Runtime inference execution failed: ${err.message || 'Connection error'}`);
+    }
+
+    try {
+      const decRes = await fetch('/api/models/decision', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker: selectedTicker, as_of_date: asOfDate || undefined }),
-      }).then((r) => r.json()),
-    ])
-      .then(([predData, decData]) => {
-        setPrediction(predData);
-        setDecision(decData);
-      })
-      .catch((_err) => {
-        setRuntimeError('Failed to connect to runtime inference API endpoint.');
-      })
-      .finally(() => {
-        setLoadingRuntime(false);
+        body: JSON.stringify({
+          ticker: selectedTicker,
+          as_of_date: asOfDate ? asOfDate.trim() : undefined,
+        }),
       });
+      if (decRes.ok) {
+        const decData = await decRes.json();
+        setDecision(decData);
+      }
+    } catch (decErr) {
+      console.warn('Decision endpoint omitted or failed:', decErr);
+    } finally {
+      setLoadingRuntime(false);
+    }
   };
 
-  const handleTestExcludedCompany = () => {
+  const handleTestExcludedCompany = async () => {
+    if (loadingRuntime) return;
     setLoadingRuntime(true);
     setRuntimeError('');
-    Promise.all([
-      fetch('/api/models/predict', {
+    setPrediction(null);
+    setDecision(null);
+
+    try {
+      const predRes = await fetch('/api/models/predict', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker: 'AA', as_of_date: asOfDate || undefined }),
-      }).then((r) => r.json()),
-      fetch('/api/models/decision', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker: 'AA', as_of_date: asOfDate || undefined }),
-      }).then((r) => r.json()),
-    ])
-      .then(([predData, decData]) => {
-        setPrediction(predData);
-        setDecision(decData);
-      })
-      .catch((_err) => {
-        setRuntimeError('Failed to execute guardrail check on AA.');
-      })
-      .finally(() => {
-        setLoadingRuntime(false);
+        body: JSON.stringify({
+          ticker: 'AA',
+          as_of_date: asOfDate ? asOfDate.trim() : undefined,
+          model_id: runtimeModelId,
+        }),
       });
+      const predData = await predRes.json();
+      setPrediction(predData);
+
+      if (predData.status === 'failed') {
+        setRuntimeError(predData.message || 'Excluded company guardrail triggered.');
+      }
+    } catch (err) {
+      console.error('Error testing excluded company AA:', err);
+      setPrediction(null);
+      setRuntimeError(`Guardrail check failed: ${err.message || 'Connection error'}`);
+    }
+
+    try {
+      const decRes = await fetch('/api/models/decision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticker: 'AA',
+          as_of_date: asOfDate ? asOfDate.trim() : undefined,
+        }),
+      });
+      if (decRes.ok) {
+        const decData = await decRes.json();
+        setDecision(decData);
+      }
+    } catch (decErr) {
+      console.warn('Decision call failed on AA:', decErr);
+    } finally {
+      setLoadingRuntime(false);
+    }
   };
 
   const isPrototype = ['AAPL', 'JPM', 'GOOG', 'TSLA'].includes(selectedTicker);
@@ -313,12 +372,13 @@ export default function PredictionResearchTab({
                 color: 'var(--text-primary)',
                 padding: '6px 10px',
                 fontSize: '12px',
+                maxWidth: '360px',
               }}
               id="select-runtime-model"
             >
-              <option value="m_market_only">M_MKT: Market-Only Baseline (15 features)</option>
-              <option value="m_financial_specialist">M_FIN: Financial Specialist (15 XBRL features)</option>
-              <option value="m_combined">M_COMB: Combined Model (30 features)</option>
+              <option value="m_market_only">Model 1: Market-Only Ridge Baseline (17 technical features) [Fresh Runtime Supported]</option>
+              <option value="m_financial_specialist">Model 2: Financial Reports Specialist (15 XBRL features) [Historical Archive Only]</option>
+              <option value="m_combined">Model 3: Combined Market + Financials (30 features) [Historical Archive Only]</option>
             </select>
           </div>
 
@@ -354,29 +414,62 @@ export default function PredictionResearchTab({
               id="btn-run-prediction"
             >
               <Play size={12} />
-              <span>{loadingRuntime ? 'Evaluating...' : 'Test Runtime Inference'}</span>
+              <span>{loadingRuntime ? 'Executing Runtime Pipeline...' : 'Test Runtime Inference'}</span>
             </button>
           </div>
         </form>
       </div>
 
       {/* =========================================================================
-          SECTION A: RUNTIME MODEL INFERENCE (LIVE / EXPERIMENTAL)
+          SECTION A: RUNTIME MODEL INFERENCE & LAYER TRACE (LIVE / EXPERIMENTAL)
           ========================================================================= */}
       <div className="card" style={{ borderLeft: isPrototype ? '4px solid var(--accent-blue)' : '4px solid var(--accent-amber)' }}>
         <div className="card-header">
           <span className="card-title">
             <Cpu size={14} style={{ color: isPrototype ? 'var(--accent-blue)' : 'var(--accent-amber)' }} />
-            <span>Capability Dimension A: Runtime Model Inference</span>
+            <span>Capability Dimension A: Runtime Model Inference & Layer Execution Trace</span>
           </span>
-          <span className={`badge-tag ${isPrototype ? 'badge-status' : 'badge-experimental'}`}>
-            {isPrototype ? 'Prototype Supported' : 'Historical Research Only'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {prediction && (
+              <span
+                className="badge-tag"
+                style={{
+                  background:
+                    prediction.inference_type === 'fresh_runtime_inference'
+                      ? 'rgba(34, 197, 94, 0.15)'
+                      : prediction.inference_type === 'archived_historical_prediction'
+                      ? 'rgba(168, 85, 247, 0.15)'
+                      : prediction.inference_type === 'failed'
+                      ? 'rgba(239, 68, 68, 0.15)'
+                      : 'rgba(245, 158, 11, 0.15)',
+                  color:
+                    prediction.inference_type === 'fresh_runtime_inference'
+                      ? 'var(--accent-green)'
+                      : prediction.inference_type === 'archived_historical_prediction'
+                      ? 'var(--accent-purple, #a855f7)'
+                      : prediction.inference_type === 'failed'
+                      ? 'var(--accent-red)'
+                      : 'var(--accent-amber)',
+                  fontWeight: 600,
+                  fontSize: '11px',
+                }}
+                id="badge-inference-provenance"
+              >
+                {prediction.inference_type === 'fresh_runtime_inference' && 'Fresh Runtime Inference'}
+                {prediction.inference_type === 'archived_historical_prediction' && 'Archived Historical Forecast'}
+                {prediction.inference_type === 'unavailable' && 'Runtime Unavailable'}
+                {prediction.inference_type === 'failed' && 'Execution Failed'}
+              </span>
+            )}
+            <span className={`badge-tag ${isPrototype ? 'badge-status' : 'badge-experimental'}`}>
+              {isPrototype ? 'Prototype Supported' : 'Historical Research Only'}
+            </span>
+          </div>
         </div>
 
         {runtimeError && (
-          <div style={{ padding: '12px', color: 'var(--accent-red)', fontSize: '12px' }}>
-            {runtimeError}
+          <div style={{ padding: '12px', color: 'var(--accent-red)', fontSize: '12px', background: 'rgba(239, 68, 68, 0.08)', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(239, 68, 68, 0.2)', marginBottom: '12px' }}>
+            <strong>Execution Notice:</strong> {runtimeError}
           </div>
         )}
 
@@ -426,51 +519,205 @@ export default function PredictionResearchTab({
                   <span className="font-mono">{prediction.model_id}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Estimator Class:</span>
+                  <span className="font-mono" style={{ color: prediction.inference_type === 'fresh_runtime_inference' ? 'var(--accent-amber)' : 'var(--accent-purple, #a855f7)' }}>
+                    {prediction.inference_type === 'fresh_runtime_inference'
+                      ? 'In-Memory Prototype Estimator (Startup Fold 3 Slice)'
+                      : 'Historical Research Archive Record'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Data Modalities:</span>
+                  <span className="font-mono" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                    {prediction.modalities_used?.includes('sec_xbrl_financial_reports') && prediction.modalities_used?.includes('market_price_volume')
+                      ? 'Multi-Modal: Market OHLCV + SEC XBRL Facts'
+                      : prediction.modalities_used?.includes('sec_xbrl_financial_reports')
+                      ? 'Fundamental: SEC XBRL Financial Reports Only'
+                      : 'Technical: Market Price / Volume Only (SEC Facts Excluded)'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Decision Timestamp:</span>
                   <span className="font-mono">{prediction.as_of_timestamp}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Entity Identifier:</span>
-                  <span className="font-mono">{prediction.ticker} ({prediction.company_id})</span>
+                  <span className="font-mono">{prediction.ticker} ({prediction.company_id || 'N/A'})</span>
                 </div>
               </div>
             </div>
 
             <div className="card" style={{ gridColumn: 'span 5' }}>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '6px' }}>
-                Features Utilized ({prediction.features_used?.length || 0} Inputs)
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '6px', display: 'flex', justifyContent: 'space-between' }}>
+                <span>Features Utilized ({prediction.features_used?.length || 0} Inputs)</span>
+                {prediction.features_used?.some(f => f.startsWith('fin_') || f === 'diluted_eps') && (
+                  <span style={{ color: 'var(--accent-purple, #a855f7)', fontWeight: 600 }}>SEC XBRL Fundamentals Active</span>
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                {prediction.features_used?.map((feat) => (
-                  <span
-                    key={feat}
-                    className="font-mono"
-                    style={{
-                      background: 'var(--bg-surface)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 'var(--radius-sm)',
-                      padding: '2px 6px',
-                      fontSize: '10px',
-                      color: 'var(--accent-blue)',
-                    }}
-                  >
-                    {feat}
-                  </span>
-                ))}
+                {prediction.features_used?.map((feat) => {
+                  const isFinancial = feat.startsWith('fin_') || feat === 'diluted_eps';
+                  return (
+                    <span
+                      key={feat}
+                      className="font-mono"
+                      style={{
+                        background: isFinancial ? 'rgba(168, 85, 247, 0.08)' : 'var(--bg-surface)',
+                        border: isFinancial ? '1px solid rgba(168, 85, 247, 0.3)' : '1px solid var(--border-subtle)',
+                        borderRadius: 'var(--radius-sm)',
+                        padding: '2px 6px',
+                        fontSize: '10px',
+                        color: isFinancial ? 'var(--accent-purple, #a855f7)' : 'var(--accent-blue)',
+                      }}
+                    >
+                      {feat}
+                    </span>
+                  );
+                })}
               </div>
             </div>
           </div>
         ) : (
           <div style={{ background: 'var(--bg-surface)', padding: '14px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontSize: '12px' }}>
-            <div style={{ fontWeight: 600, color: 'var(--accent-amber)', marginBottom: '4px' }}>
-              Runtime Model Inference Unsupported for {selectedTicker}
+            <div style={{ fontWeight: 600, color: prediction?.status === 'failed' ? 'var(--accent-red)' : 'var(--accent-amber)', marginBottom: '4px' }}>
+              {prediction?.status === 'failed' ? 'Execution Failed' : 'Runtime Model Inference Unsupported / Unavailable'}
             </div>
             <p style={{ color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               {prediction?.message ||
                 `Runtime model weights are currently fitted exclusively for the 4-company prototype pilot catalog (AAPL, JPM, GOOG, TSLA). Runtime inference is honest: no simulated predictions or synthetic zeros are generated.`}
             </p>
+            {prediction?.limitations && prediction.limitations.length > 0 && (
+              <ul style={{ margin: '8px 0 0 16px', color: 'var(--text-dim)', fontSize: '11px' }}>
+                {prediction.limitations.map((lim, idx) => (
+                  <li key={idx}>{lim}</li>
+                ))}
+              </ul>
+            )}
             <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
-              &rarr; Retrospective out-of-sample forward-return predictions for <strong>{selectedTicker}</strong> are fully available from the <strong>Phase 5K Historical Research Archive</strong> below.
+              &rarr; Retrospective out-of-sample forward-return predictions for <strong>{selectedTicker}</strong> are available from the <strong>Phase 5K Historical Research Archive</strong> below.
+            </div>
+          </div>
+        )}
+
+        {/* =========================================================================
+            RUNTIME PIPELINE EXECUTION TRACE (8 PROCESSING LAYERS)
+            ========================================================================= */}
+        {prediction?.pipeline_stages && prediction.pipeline_stages.length > 0 && (
+          <div style={{ marginTop: '16px', borderTop: '1px solid var(--border-subtle)', paddingTop: '16px' }} id="pipeline-execution-trace">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Layers size={14} style={{ color: 'var(--accent-blue)' }} />
+                <span style={{ fontSize: '12px', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
+                  Runtime Pipeline Execution Trace ({prediction.pipeline_stages.length} Layers)
+                </span>
+              </div>
+              {prediction.total_execution_ms !== null && prediction.total_execution_ms !== undefined && (
+                <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-dim)' }}>
+                  Total Pipeline Duration: <strong>{prediction.total_execution_ms} ms</strong>
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {prediction.pipeline_stages.map((stage) => {
+                const isSuccess = stage.status === 'completed';
+                const isFailed = stage.status === 'failed';
+                const isUnavailable = stage.status === 'unavailable';
+
+                let badgeBg = 'rgba(100, 116, 139, 0.15)';
+                let badgeColor = 'var(--text-dim)';
+                let borderLeft = '3px solid var(--border-medium)';
+
+                if (isSuccess) {
+                  badgeBg = 'rgba(34, 197, 94, 0.15)';
+                  badgeColor = 'var(--accent-green)';
+                  borderLeft = '3px solid var(--accent-green)';
+                } else if (isFailed) {
+                  badgeBg = 'rgba(239, 68, 68, 0.15)';
+                  badgeColor = 'var(--accent-red)';
+                  borderLeft = '3px solid var(--accent-red)';
+                } else if (isUnavailable) {
+                  badgeBg = 'rgba(245, 158, 11, 0.15)';
+                  badgeColor = 'var(--accent-amber)';
+                  borderLeft = '3px solid var(--accent-amber)';
+                }
+
+                return (
+                  <div
+                    key={stage.order}
+                    style={{
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                      borderLeft: borderLeft,
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '10px 14px',
+                      fontSize: '12px',
+                    }}
+                    id={`pipeline-stage-${stage.order}`}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-dim)', fontWeight: 600 }}>
+                          LAYER {stage.order}
+                        </span>
+                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {stage.stage_name}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {stage.duration_ms !== null && stage.duration_ms !== undefined && (
+                          <span className="font-mono" style={{ fontSize: '10px', color: 'var(--text-dim)' }}>
+                            {stage.duration_ms} ms
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            textTransform: 'uppercase',
+                            padding: '2px 6px',
+                            borderRadius: '2px',
+                            background: badgeBg,
+                            color: badgeColor,
+                          }}
+                          id={`stage-status-${stage.order}`}
+                        >
+                          {stage.status}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ color: 'var(--text-secondary)', lineHeight: 1.4, fontSize: '11px' }}>
+                      {stage.explanation}
+                    </div>
+
+                    {stage.error_message && (
+                      <div style={{ color: 'var(--accent-red)', marginTop: '4px', fontSize: '11px', fontWeight: 500 }}>
+                        Error: {stage.error_message}
+                      </div>
+                    )}
+
+                    {stage.metadata && Object.keys(stage.metadata).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                        {Object.entries(stage.metadata).map(([k, v]) => {
+                          if (k === 'features' && Array.isArray(v)) {
+                            return (
+                              <span key={k} className="font-mono" style={{ fontSize: '10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-subtle)', padding: '1px 5px', borderRadius: '2px', color: 'var(--text-muted)' }}>
+                                features: <strong style={{ color: 'var(--accent-blue)' }}>{v.length} cols</strong>
+                              </span>
+                            );
+                          }
+                          return (
+                            <span key={k} className="font-mono" style={{ fontSize: '10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-subtle)', padding: '1px 5px', borderRadius: '2px', color: 'var(--text-muted)' }}>
+                              {k}: <strong style={{ color: 'var(--text-secondary)' }}>{String(v)}</strong>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

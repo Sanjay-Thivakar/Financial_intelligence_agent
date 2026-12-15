@@ -28,6 +28,8 @@ from src.api.schemas import (
     CompanyCapabilityItem,
     CompanyCapabilityListResponse,
     CompanyArchivedPredictionsResponse,
+    Phase8ModelResearchResponse,
+    CompanyPhase8PredictionsResponse,
 )
 from src.decision.schema import DecisionContractResponse
 from src.api.service import dashboard_service, EXCLUDED_COMPANIES
@@ -168,6 +170,7 @@ def predict_forward_return(request: PredictionRequest):
     return dashboard_service.predict_experimental(
         ticker=request.ticker,
         as_of_date=request.as_of_date,
+        model_id=request.model_id,
     )
 
 
@@ -213,6 +216,17 @@ def get_phase5k_model_improvement_research():
     cross-sectional / sector-neutral transformations, and institutional portfolio simulations.
     """
     return dashboard_service.get_phase5k_model_improvement_research()
+
+
+@app.get("/api/models/research/phase8", response_model=Phase8ModelResearchResponse)
+def get_phase8_financial_reports_research():
+    """
+    Returns Phase 8 Financial Reports specialist model research results,
+    walk-forward development metrics, holdout evaluation, incremental delta statistics,
+    and institutional transaction friction simulations.
+    """
+    return dashboard_service.get_phase8_research_summary()
+
 
 
 # =====================================================================
@@ -322,6 +336,47 @@ def get_company_archived_predictions(
             detail=f"Ticker '{ticker_clean}' is not part of the validated 60-company research cohort.",
         )
     return resp
+
+
+@app.get("/api/research/companies/{ticker}/phase8_predictions", response_model=CompanyPhase8PredictionsResponse)
+def get_company_phase8_predictions(
+    ticker: str,
+    model_id: Optional[str] = Query(None, description="Candidate model: m_market_only, m_financial_specialist, m_combined"),
+    as_of_date: Optional[str] = Query(None, description="Historical observation date (YYYY-MM-DD)"),
+    limit: int = Query(100, ge=1, le=1000, description="Maximum prediction records to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """
+    Returns verified out-of-sample forward-return predictions for a company across
+    m_market_only, m_financial_specialist, and m_combined models from the Phase 8 research archive.
+    """
+    ticker_clean = ticker.strip().upper()
+    if ticker_clean in EXCLUDED_COMPANIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Company {ticker_clean} is excluded: {EXCLUDED_COMPANIES[ticker_clean]}",
+        )
+    try:
+        resp = dashboard_service.get_company_phase8_predictions(
+            ticker=ticker_clean,
+            model_id=model_id,
+            as_of_date=as_of_date,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error serving Phase 8 predictions for {ticker_clean}: {e}")
+        raise HTTPException(status_code=500, detail=f"Internal error loading Phase 8 predictions: {e}")
+
+    if not resp:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Company '{ticker_clean}' not found in research cohort.",
+        )
+    return resp
+
 
 
 @app.get("/api/research/signals", response_model=BulkSignalsResponse)

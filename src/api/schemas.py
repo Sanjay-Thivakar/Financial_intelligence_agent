@@ -99,8 +99,21 @@ class PredictionRequest(BaseModel):
     model_id: Optional[str] = Field("m_market_only", description="Model identity: 'm_market_only', 'm_financial_specialist', or 'm_combined'")
 
 
+class PipelineStageExecution(BaseModel):
+    """Detailed record of a single processing stage in the runtime inference pipeline."""
+    stage_id: str
+    stage_name: str
+    order: int
+    status: str  # "completed", "failed", "skipped", "unavailable"
+    explanation: str
+    duration_ms: Optional[float] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    error_message: Optional[str] = None
+
+
 class PredictionResponse(BaseModel):
-    status: str  # "available", "unavailable", "error"
+    status: str  # "available", "unavailable", "failed"
+    inference_type: str = "fresh_runtime_inference"  # "fresh_runtime_inference", "archived_historical_prediction", "unavailable", "failed"
     ticker: str
     company_id: Optional[str] = None
     as_of_timestamp: Optional[str] = None
@@ -109,9 +122,12 @@ class PredictionResponse(BaseModel):
     predicted_forward_return_pct: Optional[str] = None
     model_id: Optional[str] = None
     features_used: List[str] = Field(default_factory=list)
+    modalities_used: List[str] = Field(default_factory=list)
     message: str
     limitations: List[str] = Field(default_factory=list)
     is_experimental: bool = True
+    pipeline_stages: List[PipelineStageExecution] = Field(default_factory=list)
+    total_execution_ms: Optional[float] = None
 
 
 class DecisionRequest(BaseModel):
