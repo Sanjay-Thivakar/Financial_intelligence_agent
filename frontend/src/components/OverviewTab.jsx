@@ -283,7 +283,7 @@ export default function OverviewTab({
                 <div>
                   <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Layer 2: SEC EDGAR Financial Facts</div>
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Point-in-time filing acceptances, restatement isolation, 15 financial ratios (Phase 8: 305-Co Evaluated, p=0.3468)
+                    Point-in-time SEC acceptances, restatement isolation, 17 Phase 8R.2 XBRL diagnostics (16 accounting ratios + dynamic PIT filing age; 305-Co evaluated, benchmark ΔIC = -0.0052, p = 0.2105)
                   </div>
                 </div>
               </div>

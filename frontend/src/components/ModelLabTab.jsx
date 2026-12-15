@@ -18,6 +18,30 @@ import {
   ShieldAlert,
   TrendingDown,
 } from 'lucide-react';
+import {
+  normalizePhase5kCandidates,
+  buildMultiPhaseCandidateRegistry,
+} from '../researchHelpers';
+
+const PHASE8R2_FEATURE_DESCRIPTIONS = {
+  fin_gross_margin: { category: 'Profitability', formula: 'Gross Profit / Revenue (Duration-Safe)', policy: 'Strict PIT acceptance timestamp <= exchange close.' },
+  fin_operating_margin: { category: 'Profitability', formula: 'Operating Income / Revenue (Duration-Safe)', policy: 'Strict PIT acceptance timestamp <= exchange close.' },
+  fin_net_margin: { category: 'Profitability', formula: 'Net Income / Revenue (Duration-Safe)', policy: 'Strict PIT acceptance timestamp <= exchange close.' },
+  fin_roa: { category: 'Return Quality', formula: 'Net Income (Period) / Total Assets', policy: 'Discrete quarterly vs cumulative YTD separated.' },
+  fin_roe: { category: 'Return Quality', formula: 'Net Income (Period) / Stockholders Equity', policy: 'Restatements strictly isolated by accession.' },
+  fin_debt_to_assets: { category: 'Debt Leverage', formula: 'Long-Term Debt / Total Assets', policy: 'Separated from total liabilities (Phase 8R.2).' },
+  fin_debt_to_equity: { category: 'Debt Leverage', formula: 'Long-Term Debt / Stockholders Equity', policy: 'Separated from total liabilities (Phase 8R.2).' },
+  fin_liabilities_to_assets: { category: 'Total Liabilities', formula: 'Total Liabilities / Total Assets', policy: 'Explicitly separated from debt ratios (Phase 8R.2).' },
+  fin_liabilities_to_equity: { category: 'Total Liabilities', formula: 'Total Liabilities / Stockholders Equity', policy: 'Explicitly separated from debt ratios (Phase 8R.2).' },
+  fin_current_ratio: { category: 'Liquidity', formula: 'Current Assets / Current Liabilities', policy: 'Instant balance sheet context from 10-Q/10-K.' },
+  fin_cash_to_assets: { category: 'Liquidity', formula: 'Cash & Equivalents / Total Assets', policy: 'Instant balance sheet context from 10-Q/10-K.' },
+  fin_ocf_to_assets: { category: 'Cash Flow', formula: 'Operating Cash Flow / Total Assets', policy: 'Duration-matched cash flow statement fact.' },
+  fin_fcf_to_assets: { category: 'Cash Flow', formula: '(OCF − Capex) / Total Assets', policy: 'Duration-matched FCF construction.' },
+  fin_ocf_to_net_income: { category: 'Earnings Quality', formula: 'Operating Cash Flow / Net Income', policy: 'Cash conversion diagnostic.' },
+  fin_accruals: { category: 'Earnings Quality', formula: '(Net Income − OCF) / Total Assets', policy: 'Non-cash accrual intensity.' },
+  fin_earnings_yield: { category: 'Valuation', formula: 'Annualized Diluted EPS (365.25 / duration) / Close Price, clipped [-0.5, 0.5]', policy: 'Duration-normalized annual EPS vs session close (Phase 8R.2).' },
+  fin_filing_age_days: { category: 'Staleness Diagnostic', formula: '(Decision Cutoff UTC − Latest Acceptance Timestamp) in days', policy: 'Dynamically computed per session T from SEC acceptance timestamp (Phase 8R.2).' },
+};
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
 
@@ -140,6 +164,8 @@ export default function ModelLabTab({ evalData, loading, selectedTicker, company
   // Derived eligibility from active company capability
   const evalTracks = companyMeta?.capability?.evaluation_tracks;
   const evalWindow = companyMeta?.capability?.evaluation_window;
+  const phase5kCandidates = normalizePhase5kCandidates(phase5kData);
+  const multiPhaseRegistry = buildMultiPhaseCandidateRegistry(phase8Data);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -154,10 +180,10 @@ export default function ModelLabTab({ evalData, loading, selectedTicker, company
               : activeResearchPhase === 'phase5j'
               ? 'Phase 5J Validated 60-Company Cross-Sectional Report (docs/phase5j_cross_sectional_evaluation_report.md)'
               : activeResearchPhase === 'phase5k'
-              ? 'Phase 5K Systematic Model Improvement Report (docs/phase5k_model_improvement_report.md)'
-              : 'Phase 8 Financial Reports Specialist Model Report (docs/PHASE_8_FINAL_ACCEPTANCE_REPORT.md)'}
+              ? (phase5kData?.source_artifact || 'data/processed/research/phase5k/phase5k_model_experiment_results.json')
+              : `${phase8Data?.source_artifact || 'data/processed/research/phase8/phase8r2_experiment_results.json'} + Phase 8R.3A Extensions`}
           </span>
-          . All reported scores reflect audited 4-fold walk-forward validation with 5-session purge gaps and training-only preprocessing.
+          . All reported scores reflect audited walk-forward validation with purge gaps and training-only preprocessing. None are approved for live capital allocation.
         </div>
       </div>
 
@@ -257,14 +283,14 @@ export default function ModelLabTab({ evalData, loading, selectedTicker, company
                 onClick={() => setActiveResearchPhase('phase5k')}
                 id="btn-eval-phase5k"
               >
-                Phase 5K: Model Improvement (8 Candidates)
+                Phase 5K: Market Candidates ({phase5kCandidates.length || 8})
               </button>
               <button
                 className={`chart-toggle-btn ${activeResearchPhase === 'phase8' ? 'active' : ''}`}
                 onClick={() => setActiveResearchPhase('phase8')}
                 id="btn-eval-phase8"
               >
-                Phase 8: Financial Reports Specialist (305 Co)
+                Phase 8R.2 / 8R.3: Financials &amp; Multi-Horizon ({phase8Data?.cohort_size || 305} Co)
               </button>
             </div>
           </div>
@@ -584,67 +610,79 @@ export default function ModelLabTab({ evalData, loading, selectedTicker, company
         )}
 
         {/* =========================================================================
-            VIEW 3: PHASE 5K — SYSTEMATIC MODEL IMPROVEMENT (8 CANDIDATES)
+            VIEW 3: PHASE 5K — SYSTEMATIC MODEL IMPROVEMENT (DATA-DRIVEN CANDIDATES)
             ========================================================================= */}
         {activeResearchPhase === 'phase5k' && phase5kData && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div className="disclaimer-banner" style={{ borderLeftColor: 'var(--accent-amber)' }}>
+              <AlertTriangle size={16} style={{ color: 'var(--accent-amber)', flexShrink: 0, marginTop: '2px' }} />
+              <div>
+                <strong>CANDIDATE GOVERNANCE STATUS:</strong> Evaluated across{' '}
+                <span className="font-mono">{phase5kData.metadata?.date_range || '2019-01-02 to 2020-06-10'}</span>{' '}
+                (5-session horizon). <strong>Verdict:</strong> {phase5kData.metadata?.verdict || 'Research Evaluation Only'}.{' '}
+                No candidate in this table is approved for production deployment.
+              </div>
+            </div>
+
             <div className="card">
               <div className="card-header">
-                <span className="card-title">Consolidated Out-of-Sample Performance Comparison (N = {phase5kData.metadata?.total_out_of_sample_observations?.toLocaleString() || '10,559'} Observations)</span>
-                <span className="badge-tag badge-status">Pre-Specified 8 Hypotheses</span>
+                <span className="card-title">
+                  Consolidated Out-of-Sample Candidate Comparison (N = {phase5kData.metadata?.total_out_of_sample_observations?.toLocaleString() || '10,559'} Obs | {phase5kCandidates.length} Candidates)
+                </span>
+                <span className="badge-tag badge-status">No Production-Approved Model</span>
               </div>
               <div className="terminal-table-wrapper">
-                <table className="terminal-table">
+                <table className="terminal-table" id="phase5k-candidates-table">
                   <thead>
                     <tr>
-                      <th>Candidate Model / Hypothesis</th>
-                      <th>Category</th>
+                      <th>Candidate Model</th>
+                      <th>Role / Governance</th>
+                      <th>Modality &amp; Horizon</th>
                       <th>OOS RMSE</th>
                       <th>OOS MAE</th>
                       <th>Hit Rate</th>
                       <th>Daily CS IC</th>
                       <th>HAC P-Value</th>
                       <th>Sim Net Return</th>
-                      <th>Max DD</th>
                       <th>Trades (Win %)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {Object.entries(phase5kData.aggregate_model_metrics).map(([modelId, mData]) => {
-                      const sim = phase5kData.portfolio_simulation?.[modelId];
-                      return (
-                        <tr key={modelId}>
-                          <td style={{ fontWeight: 600 }}>
-                            <span className="font-mono">{modelId}</span>
-                            <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: 'normal' }}>
-                              {mData.hypothesis_name}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="badge-tag badge-experimental">{mData.category}</span>
-                          </td>
-                          <td className="font-mono">{(mData.rmse * 100).toFixed(2)}%</td>
-                          <td className="font-mono">{(mData.mae * 100).toFixed(2)}%</td>
-                          <td className="font-mono">{(mData.directional_hit_rate * 100).toFixed(1)}%</td>
-                          <td className="font-mono" style={{ color: mData.daily_cross_sectional_ic?.mean_daily_ic > 0 ? 'var(--accent-green)' : 'var(--text-muted)' }}>
-                            {mData.daily_cross_sectional_ic?.mean_daily_ic > 0 ? '+' : ''}
-                            {mData.daily_cross_sectional_ic?.mean_daily_ic ? mData.daily_cross_sectional_ic.mean_daily_ic.toFixed(3) : 'N/A'}
-                          </td>
-                          <td className="font-mono" style={{ color: mData.daily_cross_sectional_ic?.newey_west_hac_pvalue < 0.1 ? 'var(--accent-green)' : 'var(--text-dim)' }}>
-                            {mData.daily_cross_sectional_ic?.newey_west_hac_pvalue ? mData.daily_cross_sectional_ic.newey_west_hac_pvalue.toFixed(2) : 'N/A'}
-                          </td>
-                          <td className="font-mono" style={{ color: sim && sim.total_net_return >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                            {sim ? `${sim.total_net_return >= 0 ? '+' : ''}${(sim.total_net_return * 100).toFixed(2)}%` : 'N/A'}
-                          </td>
-                          <td className="font-mono">
-                            {sim ? `${(sim.max_drawdown * 100).toFixed(2)}%` : 'N/A'}
-                          </td>
-                          <td className="font-mono" style={{ fontSize: '11px' }}>
-                            {sim ? `${sim.total_closed_trades} (${(sim.win_rate * 100).toFixed(1)}%)` : '0 trades'}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {phase5kCandidates.map((c) => (
+                      <tr key={c.modelId}>
+                        <td style={{ fontWeight: 600 }}>
+                          <span className="font-mono">{c.modelId}</span>
+                          <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: 'normal' }}>
+                            {c.hypothesisName}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge-tag badge-experimental">{c.modelRole}</span>
+                          <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                            {c.approvalStatus}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                          <div>{c.modality}</div>
+                          <div style={{ fontSize: '10px', color: 'var(--text-dim)' }}>{c.horizon}</div>
+                        </td>
+                        <td className="font-mono">{c.rmse !== null ? `${(c.rmse * 100).toFixed(2)}%` : 'N/A'}</td>
+                        <td className="font-mono">{c.mae !== null ? `${(c.mae * 100).toFixed(2)}%` : 'N/A'}</td>
+                        <td className="font-mono">{c.hitRate !== null ? `${(c.hitRate * 100).toFixed(1)}%` : 'N/A'}</td>
+                        <td className="font-mono" style={{ color: c.meanDailyIc > 0 ? 'var(--accent-green)' : 'var(--text-muted)' }}>
+                          {c.meanDailyIc !== null && c.meanDailyIc !== 0 ? `${c.meanDailyIc > 0 ? '+' : ''}${c.meanDailyIc.toFixed(3)}` : 'N/A'}
+                        </td>
+                        <td className="font-mono" style={{ color: c.hacPvalue !== null && c.hacPvalue < 0.1 ? 'var(--accent-green)' : 'var(--text-dim)' }}>
+                          {c.hacPvalue !== null ? c.hacPvalue.toFixed(3) : 'N/A'}
+                        </td>
+                        <td className="font-mono" style={{ color: c.simNetReturn !== null && c.simNetReturn >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                          {c.simNetReturn !== null ? `${c.simNetReturn >= 0 ? '+' : ''}${(c.simNetReturn * 100).toFixed(2)}%` : 'N/A'}
+                        </td>
+                        <td className="font-mono" style={{ fontSize: '11px' }}>
+                          {c.simWinRate !== null ? `${c.simTrades} (${(c.simWinRate * 100).toFixed(1)}%)` : '0 trades'}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -653,601 +691,329 @@ export default function ModelLabTab({ evalData, loading, selectedTicker, company
         )}
 
         {/* =========================================================================
-            VIEW 4: PHASE 8 — FINANCIAL REPORTS SPECIALIST MODEL (305 COMPANIES)
+            VIEW 4: PHASE 8R.2 & 8R.3 — FINANCIAL REPORTS & MULTI-HORIZON RESEARCH
             ========================================================================= */}
         {activeResearchPhase === 'phase8' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            {/* Scientific Finding & Governance Banner */}
-            <div className="disclaimer-banner" style={{ borderLeftColor: 'var(--accent-red)', background: 'rgba(244, 63, 94, 0.06)' }}>
-              <ShieldAlert size={20} style={{ color: 'var(--accent-red)', flexShrink: 0, marginTop: '2px' }} />
-              <div>
-                <strong style={{ color: 'var(--accent-red)', fontSize: '13px', letterSpacing: '0.3px' }}>
-                  RESEARCH FINDING: STATISTICALLY NULL INCREMENTAL ALPHA (Holdout p = 0.3468)
-                </strong>
-                <p style={{ marginTop: '5px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
-                  Phase 8 completed a rigorous like-for-like evaluation comparing the Market Baseline (<span className="font-mono">M_MKT</span>, 15 features),
-                  the Financial Specialist (<span className="font-mono">M_FIN</span>, 15 features), and the Combined Model (<span className="font-mono">M_COMB</span>, 30 features).
-                  Adding 15 point-in-time SEC XBRL financial features to 15 market features produced an incremental Information Coefficient delta of{' '}
-                  <strong className="font-mono text-negative">ΔIC = -0.0043 (two-sided HAC t = -0.9417, p = 0.3468)</strong> in the independent 2022–2023 holdout.
-                  The standalone financial specialist alone achieved <span className="font-mono">Mean IC = -0.0008 (HAC t = -0.1392, p = 0.8893)</span>.
-                  Quarterly accounting facts provide <strong>zero statistically significant incremental predictive power</strong> over a 5-day horizon (fail to reject H₀).
-                </p>
-                <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--accent-amber)', lineHeight: '1.5' }}>
-                  <strong>Governance Warning:</strong> Institutional economic simulation proves gross Sharpe ratios (0.16 to 0.67) are completely eliminated by portfolio turnover (118.4% two-way daily churn)
-                  under realistic transaction friction (10–30 bps), resulting in net Sharpe ratios of <strong>-1.29 to -5.19</strong>.
-                  These models are NOT profitable trading strategies and must not be used for live capital allocation.
+          !phase8Data || phase8Data.status !== 'available' ? (
+            <div className="card" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }} id="phase8-lab-unavailable">
+              <strong>Phase 8R.2 Research Artifacts Unavailable</strong>
+              <p style={{ fontSize: '12px', marginTop: '6px' }}>
+                {phase8Data?.verdict || 'Could not load phase8r2_experiment_results.json from backend API.'}
+              </p>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              {/* Scientific Finding & Governance Banner */}
+              <div className="disclaimer-banner" style={{ borderLeftColor: 'var(--accent-red)', background: 'rgba(244, 63, 94, 0.06)' }}>
+                <ShieldAlert size={20} style={{ color: 'var(--accent-red)', flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong style={{ color: 'var(--accent-red)', fontSize: '13px', letterSpacing: '0.3px' }}>
+                    {phase8Data.phase} — RESEARCH VERDICT (NO PRODUCTION APPROVAL)
+                  </strong>
+                  <p style={{ marginTop: '5px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }} id="phase8-verdict-text">
+                    {phase8Data.verdict}
+                  </p>
+                  {phase8Data.research_extensions?.phases?.phase8r3a3 && (
+                    <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--accent-amber)', lineHeight: '1.5' }}>
+                      <strong>Phase 8R.3A.3 Short-Horizon Closure (Option C):</strong>{' '}
+                      {phase8Data.research_extensions.phases.phase8r3a3.decision_outcome}.{' '}
+                      <strong>Phase 8R.3A.2 Temporal GRU:</strong>{' '}
+                      {phase8Data.research_extensions.phases.phase8r3a2?.selection_outcome || 'Evaluated — Not Selected.'}
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
 
-            {/* Model Architecture Specifications Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '14px' }}>
-              <div className="card" style={{ borderTop: '3px solid var(--accent-blue)', background: 'var(--bg-card)' }}>
-                <div className="card-header" style={{ paddingBottom: '10px' }}>
+              {/* Model Architecture Specifications Grid */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
+                <div className="card" style={{ borderTop: '3px solid var(--accent-blue)', background: 'var(--bg-card)' }}>
+                  <div className="card-header" style={{ paddingBottom: '10px' }}>
+                    <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Layers size={15} style={{ color: 'var(--accent-blue)' }} />
+                      <span style={{ color: 'var(--text-primary)' }}>M_MKT: Market Baseline</span>
+                    </span>
+                    <span className="badge-tag badge-status">{phase8Data.market_features?.length || 15} Features</span>
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
+                    <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> {phase8Data.market_features?.length || 15} cleaned market return, volatility, momentum, SMA, z-score, RSI &amp; volume indicators.</div>
+                    <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (Benchmark alpha = {phase8Data.holdout_results?.m_market_only?.meta?.best_alpha ?? 'CV'}).</div>
+                  </div>
+                </div>
+
+                <div className="card" style={{ borderTop: '3px solid var(--accent-cyan)', background: 'var(--bg-card)' }}>
+                  <div className="card-header" style={{ paddingBottom: '10px' }}>
+                    <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Database size={15} style={{ color: 'var(--accent-cyan)' }} />
+                      <span style={{ color: 'var(--text-primary)' }}>M_FIN: Financial Specialist</span>
+                    </span>
+                    <span className="badge-tag badge-experimental">{phase8Data.financial_features?.length || 17} Features</span>
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
+                    <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> {phase8Data.financial_features?.length || 17} remediated SEC XBRL features (duration-safe flows, LT debt vs total liabilities, dynamic filing age).</div>
+                    <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (Benchmark alpha = {phase8Data.holdout_results?.m_financial_specialist?.meta?.best_alpha ?? 'CV'}).</div>
+                  </div>
+                </div>
+
+                <div className="card" style={{ borderTop: '3px solid var(--accent-purple, #a855f7)', background: 'var(--bg-card)' }}>
+                  <div className="card-header" style={{ paddingBottom: '10px' }}>
+                    <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Layers size={15} style={{ color: 'var(--accent-purple, #a855f7)' }} />
+                      <span style={{ color: 'var(--text-primary)' }}>M_COMB: Combined Model</span>
+                    </span>
+                    <span className="badge-tag" style={{ background: 'rgba(168, 85, 247, 0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(168, 85, 247, 0.3)' }}>
+                      {(phase8Data.market_features?.length || 15) + (phase8Data.financial_features?.length || 17)} Features
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
+                    <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> {phase8Data.market_features?.length || 15} Market + {phase8Data.financial_features?.length || 17} Phase 8R.2 Financial features.</div>
+                    <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (Benchmark alpha = {phase8Data.holdout_results?.m_combined?.meta?.best_alpha ?? 'CV'}).</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Reused Benchmark Results (2022-2023) */}
+              <div className="card">
+                <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
                   <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Layers size={15} style={{ color: 'var(--accent-blue)' }} />
-                    <span style={{ color: 'var(--text-primary)' }}>M_MKT: Market Baseline</span>
+                    <Award size={16} style={{ color: 'var(--accent-blue)' }} />
+                    <span>Phase 8R.2 Reused Benchmark Evaluation (2022–2023)</span>
                   </span>
-                  <span className="badge-tag badge-status">15 Features</span>
+                  <div className="meta-chip-group">
+                    <div className="meta-chip">
+                      <span className="meta-chip-label">Benchmark Obs:</span>
+                      <span className="meta-chip-value">{phase8Data.holdout_results?.m_market_only?.meta?.n_val?.toLocaleString() || 'N/A'}</span>
+                    </div>
+                    <div className="meta-chip">
+                      <span className="meta-chip-label">Matched Cohort:</span>
+                      <span className="meta-chip-value">{phase8Data.dataset_manifest?.unique_tickers || phase8Data.cohort_size} Tickers</span>
+                    </div>
+                    <span className="badge-tag badge-experimental font-mono">
+                      Reused Benchmark (Not Fresh Holdout)
+                    </span>
+                  </div>
                 </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
-                  <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> 1d/5d/21d returns, 5d/21d/63d volatility, momentum, SMA distances, z-scores, RSI, volume ratios.</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (α = 1000.0, sector-neutral).</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Target:</strong> 5-day sector-neutral excess return (<span className="font-mono">target_sec_excess</span>).</div>
+
+                <div className="data-table-container">
+                  <table className="data-table" style={{ minWidth: '980px' }} id="phase8r2-benchmark-table">
+                    <thead>
+                      <tr>
+                        <th>Model Architecture</th>
+                        <th>Feature Set</th>
+                        <th className="num-col">Mean Daily IC</th>
+                        <th className="num-col">Median Daily IC</th>
+                        <th className="num-col">% Pos Days</th>
+                        <th className="num-col">HAC SE (L=4)</th>
+                        <th className="num-col">HAC t-stat</th>
+                        <th className="num-col">HAC p-value</th>
+                        <th className="num-col">Hit Rate</th>
+                        <th className="num-col">MAE</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        { key: 'm_market_only', tag: 'M_MKT (Market-Only)', feats: `${phase8Data.market_features?.length || 15} Market` },
+                        { key: 'm_financial_specialist', tag: 'M_FIN (Financial Specialist)', feats: `${phase8Data.financial_features?.length || 17} SEC XBRL` },
+                        { key: 'm_combined', tag: 'M_COMB (Combined)', feats: `${(phase8Data.market_features?.length || 15) + (phase8Data.financial_features?.length || 17)} Combined` },
+                      ].map((spec) => {
+                        const m = phase8Data.holdout_results?.[spec.key];
+                        if (!m) return null;
+                        const ic = m.ic_pooled_holdout || {};
+                        const reg = m.regression || {};
+                        return (
+                          <tr key={spec.key}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{spec.tag}</div>
+                              <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Ridge (alpha = {m.meta?.best_alpha ?? 'N/A'})</div>
+                            </td>
+                            <td><span className="badge-tag badge-status">{spec.feats}</span></td>
+                            <td className={`num-col ${ic.mean_daily_ic >= 0 ? 'text-positive' : 'text-negative'}`}>
+                              {ic.mean_daily_ic !== undefined ? `${ic.mean_daily_ic >= 0 ? '+' : ''}${ic.mean_daily_ic.toFixed(4)}` : 'N/A'}
+                            </td>
+                            <td className="num-col">{ic.median_daily_ic !== undefined ? ic.median_daily_ic.toFixed(4) : 'N/A'}</td>
+                            <td className="num-col">{ic.pct_positive_ic_days !== undefined ? `${ic.pct_positive_ic_days.toFixed(1)}%` : 'N/A'}</td>
+                            <td className="num-col">{ic.hac_se !== undefined ? ic.hac_se.toFixed(4) : 'N/A'}</td>
+                            <td className="num-col">{ic.hac_tstat !== undefined ? ic.hac_tstat.toFixed(3) : 'N/A'}</td>
+                            <td className="num-col">{ic.hac_pvalue !== undefined ? ic.hac_pvalue.toFixed(4) : 'N/A'}</td>
+                            <td className="num-col">{reg.hit_rate !== undefined ? `${(reg.hit_rate * 100).toFixed(1)}%` : 'N/A'}</td>
+                            <td className="num-col">{reg.mae !== undefined ? `${(reg.mae * 100).toFixed(2)}%` : 'N/A'}</td>
+                          </tr>
+                        );
+                      })}
+                      {phase8Data.holdout_results?.incremental_delta && (
+                        <tr className="delta-row">
+                          <td>
+                            <div style={{ color: 'var(--accent-amber)', fontWeight: 700 }}>Incremental Delta (M_COMB − M_MKT)</div>
+                          </td>
+                          <td><span className="badge-tag badge-offline">Alpha Differential</span></td>
+                          <td className="num-col text-negative" style={{ fontWeight: 700 }}>
+                            {phase8Data.holdout_results.incremental_delta.delta_mean_ic?.toFixed(4)}
+                          </td>
+                          <td className="num-col">{phase8Data.holdout_results.incremental_delta.delta_median_ic?.toFixed(4)}</td>
+                          <td className="num-col">{phase8Data.holdout_results.incremental_delta.pct_improved_dates?.toFixed(1)}%</td>
+                          <td className="num-col">{phase8Data.holdout_results.incremental_delta.delta_hac_se?.toFixed(4)}</td>
+                          <td className="num-col text-negative">{phase8Data.holdout_results.incremental_delta.delta_hac_tstat?.toFixed(3)}</td>
+                          <td className="num-col text-negative" style={{ fontWeight: 700 }}>
+                            {phase8Data.holdout_results.incremental_delta.delta_hac_pvalue?.toFixed(4)} (NS)
+                          </td>
+                          <td className="num-col">-</td>
+                          <td className="num-col">-</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 
-              <div className="card" style={{ borderTop: '3px solid var(--accent-cyan)', background: 'var(--bg-card)' }}>
-                <div className="card-header" style={{ paddingBottom: '10px' }}>
-                  <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Database size={15} style={{ color: 'var(--accent-cyan)' }} />
-                    <span style={{ color: 'var(--text-primary)' }}>M_FIN: Financial Specialist</span>
+              {/* Multi-Horizon & Temporal Candidate Registry (8R.2 + 8R.3A.1 + 8R.3A.2) */}
+              {multiPhaseRegistry.length > 0 && (
+                <div className="card">
+                  <div className="card-header">
+                    <span className="card-title">Multi-Phase &amp; Multi-Horizon Model Registry (Phase 8R.2 → 8R.3A.2)</span>
+                    <span className="badge-tag badge-experimental">Data-Driven Catalog ({multiPhaseRegistry.length} Entries)</span>
+                  </div>
+                  <div className="data-table-container" style={{ maxHeight: '380px', overflowY: 'auto' }}>
+                    <table className="data-table" id="multi-phase-candidates-table">
+                      <thead>
+                        <tr>
+                          <th>Phase</th>
+                          <th>Candidate Model</th>
+                          <th>Horizon</th>
+                          <th>Modality</th>
+                          <th>Role / Status</th>
+                          <th className="num-col">Benchmark IC</th>
+                          <th className="num-col">HAC p</th>
+                          <th>Caveats / Limitations</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {multiPhaseRegistry.map((row) => (
+                          <tr key={`${row.phase}-${row.modelId}`}>
+                            <td className="font-mono" style={{ fontSize: '11px' }}>{row.phase}</td>
+                            <td className="font-mono" style={{ fontWeight: 600 }}>{row.displayName}</td>
+                            <td style={{ fontSize: '11px' }}>{row.horizon}</td>
+                            <td style={{ fontSize: '11px' }}>{row.modality}</td>
+                            <td>
+                              <span className={`badge-tag ${row.selectionStatus.includes('Not Selected') ? 'badge-offline' : 'badge-experimental'}`} style={{ fontSize: '10px' }}>
+                                {row.selectionStatus}
+                              </span>
+                            </td>
+                            <td className="num-col font-mono">
+                              {row.meanIc !== null ? `${row.meanIc >= 0 ? '+' : ''}${row.meanIc.toFixed(4)}` : 'N/A'}
+                            </td>
+                            <td className="num-col font-mono">
+                              {row.hacPvalue !== null ? row.hacPvalue.toFixed(4) : 'N/A'}
+                            </td>
+                            <td style={{ fontSize: '10px', color: 'var(--text-dim)', maxWidth: '280px' }}>{row.limitations}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Economic Friction Table (Dynamic from Phase 8R.2) */}
+              {phase8Data.economic_friction_results?.m_market_only && (
+                <div className="card">
+                  <div className="card-header">
+                    <span className="card-title">
+                      <TrendingDown size={16} style={{ color: 'var(--accent-red)' }} />
+                      <span>Phase 8R.2 Economic Simulation &amp; Friction Realism (2022–2023 Benchmark)</span>
+                    </span>
+                    <span className="badge-tag badge-status font-mono">Gross vs 10–30 bps Net Sharpe</span>
+                  </div>
+                  <div className="data-table-container">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Metric</th>
+                          <th className="num-col">M_MKT</th>
+                          <th className="num-col">M_FIN</th>
+                          <th className="num-col">M_COMB</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {['gross_sharpe', 'cum_gross_return', 'ann_volatility'].map((metricKey) => (
+                          <tr key={metricKey}>
+                            <td style={{ fontWeight: 600 }}>{metricKey.replace(/_/g, ' ').toUpperCase()}</td>
+                            {['m_market_only', 'm_financial_specialist', 'm_combined'].map((mk) => {
+                              const val = phase8Data.economic_friction_results?.[mk]?.[metricKey];
+                              return (
+                                <td key={mk} className="num-col font-mono">
+                                  {val !== undefined
+                                    ? metricKey === 'gross_sharpe'
+                                      ? val.toFixed(3)
+                                      : `${(val * 100).toFixed(2)}%`
+                                    : 'N/A'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                        {['10bps', '20bps', '30bps'].map((bpsKey) => (
+                          <tr key={bpsKey} style={{ background: 'rgba(244, 63, 94, 0.05)' }}>
+                            <td style={{ fontWeight: 600, color: 'var(--accent-red)' }}>Net Sharpe @ {bpsKey}</td>
+                            {['m_market_only', 'm_financial_specialist', 'm_combined'].map((mk) => {
+                              const val = phase8Data.economic_friction_results?.[mk]?.cost_scenarios?.[bpsKey]?.net_sharpe;
+                              return (
+                                <td key={mk} className="num-col font-mono text-negative" style={{ fontWeight: 600 }}>
+                                  {val !== undefined ? val.toFixed(2) : 'N/A'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Phase 8R.2 Remediated Feature Catalog (17 Features) */}
+              <div className="card">
+                <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                  <span className="card-title">
+                    Phase 8R.2 Remediated Financial Feature Catalog ({phase8Data.financial_features?.length || 17} Model Inputs)
                   </span>
-                  <span className="badge-tag badge-experimental">15 Features</span>
+                  <span className="badge-tag badge-status font-mono">16 Ratios + Filing Age (Zero Lookahead PIT)</span>
                 </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
-                  <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> Margins, ROA, ROE, debt-to-assets, debt-to-equity, current ratio, cash flows, Sloan accruals, filing age.</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (α = 1000.0, sector-neutral).</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Target:</strong> 5-day sector-neutral excess return (<span className="font-mono">target_sec_excess</span>).</div>
-                </div>
-              </div>
-
-              <div className="card" style={{ borderTop: '3px solid var(--accent-purple, #a855f7)', background: 'var(--bg-card)' }}>
-                <div className="card-header" style={{ paddingBottom: '10px' }}>
-                  <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Layers size={15} style={{ color: 'var(--accent-purple, #a855f7)' }} />
-                    <span style={{ color: 'var(--text-primary)' }}>M_COMB: Combined Model</span>
-                  </span>
-                  <span className="badge-tag" style={{ background: 'rgba(168, 85, 247, 0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(168, 85, 247, 0.3)' }}>30 Features</span>
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
-                  <div><strong style={{ color: 'var(--text-primary)' }}>Features:</strong> Full concatenation of 15 Market + 15 Point-in-Time Financial features.</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Estimator:</strong> L2 Ridge Regression (α = 1000.0, sector-neutral).</div>
-                  <div style={{ marginTop: '6px' }}><strong style={{ color: 'var(--text-primary)' }}>Target:</strong> 5-day sector-neutral excess return (<span className="font-mono">target_sec_excess</span>).</div>
+                {phase8Data.dataset_manifest?.financial_feature_reconciliation?.explanation && (
+                  <div style={{ padding: '0 0 10px', fontSize: '11px', color: 'var(--text-muted)' }} id="manifest-reconciliation-note">
+                    <strong>Manifest Reconciliation:</strong> {phase8Data.dataset_manifest.financial_feature_reconciliation.explanation}
+                  </div>
+                )}
+                <div className="data-table-container">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Feature Identifier</th>
+                        <th>Category</th>
+                        <th>Definition / Remediation Policy</th>
+                        <th>PIT &amp; Duration Guarantee</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(phase8Data.financial_features || []).map((fname) => {
+                        const meta = PHASE8R2_FEATURE_DESCRIPTIONS[fname] || {
+                          category: 'Financial',
+                          formula: 'Phase 8R.2 SEC XBRL Feature',
+                          policy: 'Point-in-time acceptance <= exchange close.',
+                        };
+                        return (
+                          <tr key={fname}>
+                            <td><span className="feature-tag">{fname}</span></td>
+                            <td><span className="category-pill">{meta.category}</span></td>
+                            <td className="font-mono" style={{ fontSize: '11px' }}>{meta.formula}</td>
+                            <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{meta.policy}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
-
-            {/* Independent Final Holdout Results (2022-2023) */}
-            <div className="card">
-              <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Award size={16} style={{ color: 'var(--accent-blue)' }} />
-                  <span>Independent Holdout Evaluation (2022–2023)</span>
-                </span>
-                <div className="meta-chip-group">
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Window:</span>
-                    <span className="meta-chip-value">2022-01-10 → 2023-12-20</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Rows:</span>
-                    <span className="meta-chip-value">113,549 obs</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Universe:</span>
-                    <span className="meta-chip-value">234 Tickers</span>
-                  </div>
-                  <span className="badge-tag badge-experimental font-mono" title="Reused historical holdout from earlier research phases; serves as benchmark rather than unseen blind holdout">
-                    Reused Historical Holdout
-                  </span>
-                </div>
-              </div>
-
-              <div className="data-table-container">
-                <table className="data-table" style={{ minWidth: '1020px' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: '230px' }}>Model Architecture</th>
-                      <th style={{ width: '170px' }}>Feature Set</th>
-                      <th className="num-col" style={{ width: '105px' }}>Mean Daily IC</th>
-                      <th className="num-col" style={{ width: '105px' }}>Median Daily IC</th>
-                      <th className="num-col" style={{ width: '90px' }}>% Pos Days</th>
-                      <th className="num-col" style={{ width: '95px' }}>HAC SE (L=4)</th>
-                      <th className="num-col" style={{ width: '90px' }}>HAC t-stat</th>
-                      <th className="num-col" style={{ width: '105px' }}>HAC p-value</th>
-                      <th className="num-col" style={{ width: '80px' }}>Hit Rate</th>
-                      <th className="num-col" style={{ width: '75px' }}>MAE</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>
-                        <div style={{ fontWeight: 600, color: 'var(--accent-blue)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span className="font-mono">M_MKT</span>
-                          <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>(Market-Only)</span>
-                        </div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>Frozen M4 Ridge Regression</div>
-                      </td>
-                      <td>
-                        <span className="badge-tag badge-status">15 Market Features</span>
-                      </td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>+0.0248</td>
-                      <td className="num-col">+0.0207</td>
-                      <td className="num-col">56.5%</td>
-                      <td className="num-col">0.0089</td>
-                      <td className="num-col text-positive">+2.783</td>
-                      <td className="num-col" style={{ color: 'var(--accent-green)', fontWeight: 600 }}>0.0056</td>
-                      <td className="num-col">50.8%</td>
-                      <td className="num-col">4.88%</td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <div style={{ fontWeight: 600, color: 'var(--accent-cyan)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span className="font-mono">M_FIN</span>
-                          <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>(Financial Specialist)</span>
-                        </div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>Quarterly Fundamental Ridge</div>
-                      </td>
-                      <td>
-                        <span className="badge-tag badge-experimental">15 Point-in-Time XBRL</span>
-                      </td>
-                      <td className="num-col">+0.0076</td>
-                      <td className="num-col">+0.0069</td>
-                      <td className="num-col">53.7%</td>
-                      <td className="num-col">0.0075</td>
-                      <td className="num-col">+1.018</td>
-                      <td className="num-col" style={{ color: 'var(--text-muted)' }}>0.3092</td>
-                      <td className="num-col">50.3%</td>
-                      <td className="num-col">4.89%</td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <div style={{ fontWeight: 600, color: 'var(--accent-purple)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span className="font-mono">M_COMB</span>
-                          <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>(Market + Financials)</span>
-                        </div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>Combined Concatenated Ridge</div>
-                      </td>
-                      <td>
-                        <span className="badge-tag" style={{ background: 'rgba(168, 85, 247, 0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(168, 85, 247, 0.3)' }}>
-                          30 Features
-                        </span>
-                      </td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>+0.0205</td>
-                      <td className="num-col">+0.0227</td>
-                      <td className="num-col">56.1%</td>
-                      <td className="num-col">0.0088</td>
-                      <td className="num-col text-positive">+2.340</td>
-                      <td className="num-col" style={{ color: 'var(--accent-green)', fontWeight: 600 }}>0.0197</td>
-                      <td className="num-col">50.8%</td>
-                      <td className="num-col">4.88%</td>
-                    </tr>
-                    <tr className="delta-row">
-                      <td>
-                        <div style={{ color: 'var(--accent-amber)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span>Incremental Delta</span>
-                          <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>(M_COMB − M_MKT)</span>
-                        </div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>Net Financial Contribution</div>
-                      </td>
-                      <td>
-                        <span className="badge-tag badge-offline" style={{ fontSize: '10px' }}>Alpha Differential</span>
-                      </td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-0.0043</td>
-                      <td className="num-col">+0.0020</td>
-                      <td className="num-col">51.6%</td>
-                      <td className="num-col">0.0046</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-0.9417</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>
-                        <span>0.3468</span>
-                        <span style={{ marginLeft: '4px', fontSize: '10px', opacity: 0.85 }}>(Fail)</span>
-                      </td>
-                      <td className="num-col">0.0%</td>
-                      <td className="num-col">0.00%</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div style={{ marginTop: '10px', fontSize: '11px', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                <span>* Newey-West HAC adjustments use lag length L=4. Incremental delta p-value (p = 0.3468, t = -0.9417) fails two-sided significance; standalone financial specialist holdout test yields p = 0.8893 (t = -0.1392).</span>
-                <span style={{ color: 'var(--accent-amber)' }}>Warning: Reused historical holdout evaluated for verification only.</span>
-              </div>
-            </div>
-
-            {/* 4-Fold Walk-Forward Cross-Validation (2020-2021) */}
-            <div className="card">
-              <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Layers size={16} style={{ color: 'var(--accent-blue)' }} />
-                  <span>4-Fold Walk-Forward Cross-Validation (2020–2021)</span>
-                </span>
-                <div className="meta-chip-group">
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Window:</span>
-                    <span className="meta-chip-value">2020-01-08 → 2021-12-31</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Dev Obs:</span>
-                    <span className="meta-chip-value">117,988 rows</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Universe:</span>
-                    <span className="meta-chip-value">290 Tickers</span>
-                  </div>
-                  <span className="badge-tag badge-status font-mono">Development Panel</span>
-                </div>
-              </div>
-
-              <div className="data-table-container">
-                <table className="data-table" style={{ minWidth: '940px' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: '85px' }}>Fold</th>
-                      <th style={{ width: '220px' }}>Validation Window</th>
-                      <th className="num-col" style={{ width: '130px' }}>Validation Rows</th>
-                      <th className="num-col" style={{ width: '115px' }}>M_MKT IC</th>
-                      <th className="num-col" style={{ width: '115px' }}>M_FIN IC</th>
-                      <th className="num-col" style={{ width: '115px' }}>M_COMB IC</th>
-                      <th className="num-col" style={{ width: '160px' }}>ΔIC (COMB − MKT)</th>
-                      <th className="center-col" style={{ width: '120px' }}>Fold Winner</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="font-mono" style={{ fontWeight: 600 }}>Fold 0</td>
-                      <td className="font-mono" style={{ color: 'var(--text-secondary)' }}>2020-01-08 → 2020-07-06</td>
-                      <td className="num-col">29,484</td>
-                      <td className="num-col">+0.0135</td>
-                      <td className="num-col">+0.0052</td>
-                      <td className="num-col">+0.0088</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-0.0047</td>
-                      <td className="center-col"><span className="badge-tag badge-status">M_MKT</span></td>
-                    </tr>
-                    <tr>
-                      <td className="font-mono" style={{ fontWeight: 600 }}>Fold 1</td>
-                      <td className="font-mono" style={{ color: 'var(--text-secondary)' }}>2020-07-07 → 2020-12-31</td>
-                      <td className="num-col">31,048</td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>+0.0464</td>
-                      <td className="num-col">+0.0143</td>
-                      <td className="num-col">+0.0382</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-0.0082</td>
-                      <td className="center-col"><span className="badge-tag badge-status">M_MKT</span></td>
-                    </tr>
-                    <tr>
-                      <td className="font-mono" style={{ fontWeight: 600 }}>Fold 2</td>
-                      <td className="font-mono" style={{ color: 'var(--text-secondary)' }}>2021-01-04 → 2021-07-01</td>
-                      <td className="num-col">29,788</td>
-                      <td className="num-col">+0.0270</td>
-                      <td className="num-col text-negative">-0.0045</td>
-                      <td className="num-col">+0.0125</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-0.0145</td>
-                      <td className="center-col"><span className="badge-tag badge-status">M_MKT</span></td>
-                    </tr>
-                    <tr>
-                      <td className="font-mono" style={{ fontWeight: 600 }}>Fold 3</td>
-                      <td className="font-mono" style={{ color: 'var(--text-secondary)' }}>2021-07-02 → 2021-12-31</td>
-                      <td className="num-col">27,668</td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>+0.0617</td>
-                      <td className="num-col">+0.0210</td>
-                      <td className="num-col">+0.0270</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-0.0347</td>
-                      <td className="center-col"><span className="badge-tag badge-status">M_MKT</span></td>
-                    </tr>
-                    <tr className="summary-row">
-                      <td colSpan={2} style={{ fontWeight: 700 }}>Average Walk-Forward Development Performance</td>
-                      <td className="num-col" style={{ fontWeight: 600 }}>117,988 Total</td>
-                      <td className="num-col text-positive" style={{ fontWeight: 700 }}>+0.0372</td>
-                      <td className="num-col">+0.0090</td>
-                      <td className="num-col">+0.0216</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-0.0155 (p = 0.0065)</td>
-                      <td className="center-col"><span className="badge-tag badge-status" style={{ fontWeight: 700 }}>M_MKT (4/4)</span></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Economic Simulation & Friction Realism (Phase 8R.1 Verified) */}
-            <div className="card">
-              <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <TrendingDown size={16} style={{ color: 'var(--accent-red)' }} />
-                  <span>Institutional Economic Simulation & Transaction Friction (Holdout 2022–2023)</span>
-                </span>
-                <div className="meta-chip-group">
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Strategy:</span>
-                    <span className="meta-chip-value">Q5 Long / Q1 Short Quintile</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Sessions:</span>
-                    <span className="meta-chip-value">490 Trading Days</span>
-                  </div>
-                  <span className="badge-tag badge-status font-mono">Phase 8R.1 Audited</span>
-                </div>
-              </div>
-
-              <div style={{ padding: '2px 0 12px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
-                Market-neutral top vs bottom quintile portfolio strategy. All metrics verified using Newey-West HAC calculations with 4-lag autocorrelation adjustments.
-              </div>
-
-              <div className="data-table-container">
-                <table className="data-table" style={{ minWidth: '960px' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: '230px' }}>Strategy / Metric</th>
-                      <th className="num-col" style={{ width: '135px' }}>M_MKT Baseline</th>
-                      <th className="num-col" style={{ width: '135px' }}>M_FIN Specialist</th>
-                      <th className="num-col" style={{ width: '135px' }}>M_COMB Combined</th>
-                      <th style={{ minWidth: '320px' }}>Economic Interpretation & Risk Reality</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="group-header-row">
-                      <td colSpan={5}>Tier 1: Pre-Friction Gross Simulation (Theoretical Benchmark)</td>
-                    </tr>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>Cumulative Gross Return</td>
-                      <td className="num-col text-positive">+5.49%</td>
-                      <td className="num-col">+1.27%</td>
-                      <td className="num-col text-positive">+6.64%</td>
-                      <td>Combined model produces marginally higher gross return before trading fees.</td>
-                    </tr>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>Annualized Gross Return</td>
-                      <td className="num-col">+2.84%</td>
-                      <td className="num-col">+0.65%</td>
-                      <td className="num-col">+3.44%</td>
-                      <td>Modest gross annualized alpha; insufficient to withstand real-world frictions.</td>
-                    </tr>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>Annualized Volatility</td>
-                      <td className="num-col">4.82%</td>
-                      <td className="num-col">4.06%</td>
-                      <td className="num-col">5.17%</td>
-                      <td>Market-neutral quintile portfolio variance is stable across all candidates.</td>
-                    </tr>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>Gross Sharpe Ratio</td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>0.589</td>
-                      <td className="num-col">0.160</td>
-                      <td className="num-col text-positive" style={{ fontWeight: 600 }}>0.666</td>
-                      <td>Gross Sharpe appears positive prior to friction deduction.</td>
-                    </tr>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>Two-Way Empirical Turnover</td>
-                      <td className="num-col" style={{ color: 'var(--accent-amber)', fontWeight: 600 }}>119.2% / session</td>
-                      <td className="num-col" style={{ color: 'var(--accent-amber)', fontWeight: 600 }}>84.7% / session</td>
-                      <td className="num-col" style={{ color: 'var(--accent-amber)', fontWeight: 600 }}>118.4% / session</td>
-                      <td style={{ color: 'var(--accent-amber)' }}>Rapid rank churn creates massive daily turnover that eliminates gross profits.</td>
-                    </tr>
-
-                    <tr className="group-header-row">
-                      <td colSpan={5}>Tier 2: Institutional Cost Scenarios (Post-Friction Net Performance)</td>
-                    </tr>
-                    <tr style={{ background: 'rgba(244, 63, 94, 0.04)' }}>
-                      <td style={{ fontWeight: 600, color: 'var(--accent-red)' }}>Net Sharpe @ 10 bps Friction</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-2.35</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-1.48</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-2.22</td>
-                      <td style={{ color: 'var(--accent-red)' }}>Severely negative net Sharpe even under ultra-tight institutional execution costs.</td>
-                    </tr>
-                    <tr style={{ background: 'rgba(244, 63, 94, 0.07)' }}>
-                      <td style={{ fontWeight: 600, color: 'var(--accent-red)' }}>Net Sharpe @ 20 bps Friction</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-5.33</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-3.12</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 600 }}>-5.11</td>
-                      <td style={{ color: 'var(--accent-red)' }}>Catastrophic capital decay under realistic institutional prime-brokerage rates.</td>
-                    </tr>
-                    <tr style={{ background: 'rgba(244, 63, 94, 0.10)' }}>
-                      <td style={{ fontWeight: 600, color: 'var(--accent-red)' }}>Net Sharpe @ 30 bps Friction</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-8.30</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-4.76</td>
-                      <td className="num-col text-negative" style={{ fontWeight: 700 }}>-8.00</td>
-                      <td style={{ color: 'var(--accent-red)' }}>Complete capital loss; proves absolute non-viability as a live trading system.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 15 Point-in-Time Financial Feature Catalog */}
-            <div className="card">
-              <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                <span className="card-title" style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Database size={16} style={{ color: 'var(--accent-cyan)' }} />
-                  <span>Phase 8 Point-in-Time Financial Feature Catalog (15 Features)</span>
-                </span>
-                <div className="meta-chip-group">
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Source:</span>
-                    <span className="meta-chip-value">SEC EDGAR Submissions API</span>
-                  </div>
-                  <div className="meta-chip">
-                    <span className="meta-chip-label">Safeguard:</span>
-                    <span className="meta-chip-value">Filing Time &lt; Market Close</span>
-                  </div>
-                  <span className="badge-tag badge-status font-mono">Zero Lookahead Guaranteed</span>
-                </div>
-              </div>
-
-              <div className="data-table-container">
-                <table className="data-table" style={{ minWidth: '1020px' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: '220px' }}>Feature Identifier</th>
-                      <th style={{ width: '160px' }}>Category</th>
-                      <th style={{ width: '300px' }}>Formal Definition / Accounting Formula</th>
-                      <th style={{ minWidth: '340px' }}>Point-in-Time Safety &amp; Staleness Policy</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><span className="feature-tag">fin_gross_margin</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: 'var(--accent-green)', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
-                          Profitability
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Gross Profit / Total Revenue</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Available strictly after SEC EDGAR acceptance timestamp.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_operating_margin</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: 'var(--accent-green)', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
-                          Profitability
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Operating Income / Total Revenue</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Available strictly after SEC EDGAR acceptance timestamp.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_net_margin</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: 'var(--accent-green)', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
-                          Profitability
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Net Income / Total Revenue</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Available strictly after SEC EDGAR acceptance timestamp.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_roa</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(6, 182, 212, 0.12)', color: 'var(--accent-cyan)', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
-                          Return Quality
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Net Income / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Preserves original filing date; restatements strictly isolated.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_roe</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(6, 182, 212, 0.12)', color: 'var(--accent-cyan)', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
-                          Return Quality
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Net Income / Stockholders' Equity</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Preserves original filing date; restatements strictly isolated.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_debt_to_assets</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--accent-amber)', border: '1px solid rgba(245, 158, 11, 0.3)' }}>
-                          Leverage
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Total Debt / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>180-day max staleness safeguard; imputed as NaN if older.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_debt_to_equity</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--accent-amber)', border: '1px solid rgba(245, 158, 11, 0.3)' }}>
-                          Leverage
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Total Debt / Stockholders' Equity</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>180-day max staleness safeguard; imputed as NaN if older.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_current_ratio</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(59, 130, 246, 0.12)', color: 'var(--accent-blue)', border: '1px solid rgba(59, 130, 246, 0.3)' }}>
-                          Liquidity
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Current Assets / Current Liabilities</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Point-in-time balance sheet facts from primary 10-Q/10-K.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_cash_to_assets</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(59, 130, 246, 0.12)', color: 'var(--accent-blue)', border: '1px solid rgba(59, 130, 246, 0.3)' }}>
-                          Liquidity
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Cash &amp; Equivalents / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Point-in-time balance sheet facts from primary 10-Q/10-K.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_ocf_to_assets</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(168, 85, 247, 0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(168, 85, 247, 0.3)' }}>
-                          Cash Flow
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Operating Cash Flow / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Point-in-time statement of cash flows facts.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_fcf_to_assets</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(168, 85, 247, 0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(168, 85, 247, 0.3)' }}>
-                          Cash Flow
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Free Cash Flow (OCF − Capex) / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Point-in-time cash flow facts; capex deducted.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_ocf_to_net_income</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(236, 72, 153, 0.12)', color: '#ec4899', border: '1px solid rgba(236, 72, 153, 0.3)' }}>
-                          Earnings Quality
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Operating Cash Flow / Net Income</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Earnings quality &amp; cash conversion ratio diagnostic.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_accruals</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(236, 72, 153, 0.12)', color: '#ec4899', border: '1px solid rgba(236, 72, 153, 0.3)' }}>
-                          Earnings Quality
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Sloan Accruals / Total Assets</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Measures non-cash accounting accrual intensity.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_earnings_yield</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(99, 102, 241, 0.12)', color: '#818cf8', border: '1px solid rgba(99, 102, 241, 0.3)' }}>
-                          Valuation
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Operating Income / Market Capitalization</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Combined with session T closing market equity.</td>
-                    </tr>
-                    <tr>
-                      <td><span className="feature-tag">fin_filing_age_days</span></td>
-                      <td>
-                        <span className="category-pill" style={{ background: 'rgba(148, 163, 184, 0.15)', color: 'var(--text-secondary)', border: '1px solid rgba(148, 163, 184, 0.3)' }}>
-                          Staleness Diagnostic
-                        </span>
-                      </td>
-                      <td className="font-mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Elapsed calendar days since SEC acceptance</td>
-                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Diagnostic tracking elapsed point-in-time information decay.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          )
         )}
       </div>
     </div>

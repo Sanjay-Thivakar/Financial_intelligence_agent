@@ -59,6 +59,7 @@ from src.decision.schema import (
 )
 from src.decision.uncertainty import ResidualUncertaintyEstimator
 from src.decision.policy import ThresholdDecisionPolicy
+from src.features.calendar import MarketCalendar
 from src.features.market import MarketFeatureEngine
 from src.features.target import ForwardReturnTargetEngine, TargetConfig
 
@@ -82,11 +83,105 @@ PHASE8_MARKET_FEATURES = [
 
 PHASE8_FINANCIAL_FEATURES = [
     "fin_gross_margin", "fin_operating_margin", "fin_net_margin",
-    "fin_roa", "fin_roe", "fin_debt_to_assets", "fin_debt_to_equity",
-    "fin_current_ratio", "fin_cash_to_assets", "fin_ocf_to_assets",
-    "fin_fcf_to_assets", "fin_ocf_to_net_income", "fin_accruals",
+    "fin_roa", "fin_roe",
+    "fin_debt_to_assets", "fin_debt_to_equity",
+    "fin_liabilities_to_assets", "fin_liabilities_to_equity",
+    "fin_current_ratio", "fin_cash_to_assets",
+    "fin_ocf_to_assets", "fin_fcf_to_assets",
+    "fin_ocf_to_net_income", "fin_accruals",
     "fin_earnings_yield", "fin_filing_age_days",
 ]
+
+PHASE5K_CANDIDATE_METADATA: Dict[str, Dict[str, Any]] = {
+    "zero_baseline": {
+        "hypothesis_name": "Constant Zero Return Baseline",
+        "category": "Benchmark / Reference",
+        "model_role": "Benchmark",
+        "modality": "None (Constant 0)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Reference Baseline",
+        "is_production_approved": False,
+        "limitations": "Non-learned reference anchor only.",
+    },
+    "median_baseline": {
+        "hypothesis_name": "Historical Training Median Return",
+        "category": "Benchmark / Reference",
+        "model_role": "Benchmark",
+        "modality": "Target Distribution Prior",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Reference Baseline",
+        "is_production_approved": False,
+        "limitations": "In-sample drift prior; no cross-sectional signal.",
+    },
+    "ridge_regression": {
+        "hypothesis_name": "Raw L2 Ridge Baseline (17 Market Features)",
+        "category": "Linear Research Baseline",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (17 features)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Research Baseline (Not Approved for Production)",
+        "is_production_approved": False,
+        "limitations": "Statistically insignificant daily rank IC (HAC p = 0.265).",
+    },
+    "elastic_net": {
+        "hypothesis_name": "Sparse L1/L2 Elastic Net Regression",
+        "category": "Linear Research Candidate",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (17 features)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Evaluated Only (Zero Trade Activity / Null IC)",
+        "is_production_approved": False,
+        "limitations": "Heavy L1 shrinkage yields near-constant forecasts; HAC p = 0.938.",
+    },
+    "hist_gradient_boosting": {
+        "hypothesis_name": "Nonlinear HistGradientBoostingRegressor",
+        "category": "Nonlinear Research Candidate",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (17 features)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Evaluated Only (Not Approved for Production)",
+        "is_production_approved": False,
+        "limitations": "Lowest Phase 5K RMSE (6.44%) but negative/insignificant daily CS IC (p = 0.451).",
+    },
+    "ridge_cs_demeaned": {
+        "hypothesis_name": "Cross-Sectionally Demeaned Target Ridge",
+        "category": "Target Transform Candidate",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (17 features)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Rejected Hypothesis",
+        "is_production_approved": False,
+        "limitations": "Rank IC invariant to additive target constant; degraded directional hit rate.",
+    },
+    "ridge_cs_scaled": {
+        "hypothesis_name": "Cross-Sectionally Z-Scored Feature Ridge",
+        "category": "Feature Scaling Candidate",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (CS Z-Scored)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Evaluated Only (Not Approved for Production)",
+        "is_production_approved": False,
+        "limitations": "Higher RMSE (6.82%) and negative daily CS IC (HAC p = 0.265).",
+    },
+    "ridge_sector_neutral": {
+        "hypothesis_name": "Sector-Neutralized Target Residual Ridge",
+        "category": "Sector-Neutral Candidate",
+        "model_role": "Evaluated Research Candidate",
+        "modality": "Market Price / Volume (Sector-Neutral)",
+        "horizon": "5 trading sessions (T+1 open to T+5 close)",
+        "evaluation_window": "2019-01-02 to 2020-06-10 (4-fold CV)",
+        "approval_status": "Rejected Hypothesis (Preserved as Research Benchmark)",
+        "is_production_approved": False,
+        "limitations": "Negative daily CS IC (-0.0253, HAC p = 0.214); insufficient net return hurdle.",
+    },
+}
 
 
 
@@ -160,6 +255,9 @@ class DashboardService:
         self._residual_uncertainty_estimator: Optional[ResidualUncertaintyEstimator] = None
         self._phase8_initialized: bool = False
         self._phase8_research_summary: Optional[Dict[str, Any]] = None
+        self._phase8_dataset_manifest: Optional[Dict[str, Any]] = None
+        self._phase8_research_extensions: Optional[Dict[str, Any]] = None
+        self._phase8_artifact_errors: List[str] = []
         self._phase8_predictions_df: Optional[pd.DataFrame] = None
         self._phase8_pit_df: Optional[pd.DataFrame] = None
         self._phase8_facts_df: Optional[pd.DataFrame] = None
@@ -910,16 +1008,35 @@ class DashboardService:
 
         # Check company eligibility in prototype catalog
         if ticker not in COMPANY_CATALOG:
+            self._ensure_phase8_initialized()
+            has_phase8_archive = bool(
+                self._phase8_predictions_df is not None
+                and not self._phase8_predictions_df.empty
+                and not self._phase8_predictions_df[self._phase8_predictions_df["ticker"] == ticker].empty
+            )
+            archive_hint = (
+                f" Verified Phase 8R.2 historical out-of-sample archive forecasts ARE available for {ticker} via "
+                f"GET /api/research/companies/{ticker}/phase8_predictions (shown in the Phase 8R.2 archive table)."
+                if has_phase8_archive
+                else ""
+            )
             s1_dur = (time.perf_counter() - s1_start) * 1000
             add_stage(
                 order=1,
                 stage_id="1_request_validation",
                 stage_name="Request Validation & Entity Resolution",
                 status="unavailable",
-                explanation=f"Ticker '{ticker}' is outside the supported runtime prototype catalog (AAPL, JPM, GOOG, TSLA).",
+                explanation=(
+                    f"Ticker '{ticker}' is outside the 4-company runtime inference catalog (AAPL, JPM, GOOG, TSLA); "
+                    f"runtime inference is intentionally not expanded to the 305-company research cohort.{archive_hint}"
+                ),
                 duration_ms=s1_dur,
-                metadata={"ticker": ticker, "supported_catalog": list(COMPANY_CATALOG.keys())},
-                error_message=f"Unsupported ticker: '{ticker}'",
+                metadata={
+                    "ticker": ticker,
+                    "supported_catalog": list(COMPANY_CATALOG.keys()),
+                    "archived_phase8r2_available": has_phase8_archive,
+                },
+                error_message=f"Unsupported runtime ticker: '{ticker}'",
             )
             for idx, (sid, sname) in enumerate(remaining_stage_defs, start=2):
                 add_stage(
@@ -927,20 +1044,96 @@ class DashboardService:
                     stage_id=sid,
                     stage_name=sname,
                     status="unavailable",
-                    explanation=f"Unavailable because ticker {ticker} is not in the supported experimental runtime catalog.",
+                    explanation=f"Unavailable because ticker {ticker} is outside the 4-company experimental runtime catalog.",
                 )
             total_dur = (time.perf_counter() - total_start) * 1000
+            limitations_unavail = [
+                "Runtime prototype catalog is restricted to AAPL, JPM, GOOG, and TSLA.",
+            ]
+            if has_phase8_archive:
+                limitations_unavail.append(
+                    f"Historical Phase 8R.2 research archive records exist for {ticker} via GET /api/research/companies/{ticker}/phase8_predictions (archive lookup only; not live runtime inference)."
+                )
             return PredictionResponse(
                 status="unavailable",
                 inference_type="unavailable",
                 ticker=ticker,
                 target_horizon="5-trading-session (T+1 open to T+5 close)",
-                message=f"Ticker '{ticker}' is not in the verified experimental catalog (AAPL, JPM, GOOG, TSLA).",
-                limitations=["Unsupported company."],
+                model_id=active_model,
+                model_version="Prototype Runtime Scope Boundary",
+                prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                message=(
+                    f"Ticker '{ticker}' is not in the verified experimental catalog (AAPL, JPM, GOOG, TSLA) — "
+                    f"runtime inference is restricted to those 4 pilot companies.{archive_hint}"
+                ),
+                limitations=limitations_unavail,
+                warnings=[
+                    "Runtime inference (/api/models/predict) covers only the 4 pilot companies; use /api/research/companies/{ticker}/phase8_predictions for 305-co archive lookups.",
+                    "Financial News specialist unavailable (Phase 9 planned).",
+                ],
+                component_statuses=self._build_component_statuses(
+                    market_status="unavailable",
+                    market_utilized=False,
+                    market_note=f"{ticker} not in 4-company runtime prototype cache.",
+                    fin_status="archived_lookup_available_elsewhere" if has_phase8_archive else "unavailable",
+                    fin_utilized=False,
+                    fin_note=(
+                        f"Archived Phase 8R.2 records available at /api/research/companies/{ticker}/phase8_predictions."
+                        if has_phase8_archive
+                        else f"No archived Phase 8R.2 records found for {ticker}."
+                    ),
+                ),
                 is_experimental=True,
                 pipeline_stages=stages,
                 total_execution_ms=round(total_dur, 2),
             )
+
+        # Optional date syntax validation before completing Stage 1
+        if as_of_date:
+            as_of_date = as_of_date.strip()
+            try:
+                self._resolve_decision_calendar(as_of_date)
+            except Exception:
+                s1_dur = (time.perf_counter() - s1_start) * 1000
+                add_stage(
+                    order=1,
+                    stage_id="1_request_validation",
+                    stage_name="Request Validation & Entity Resolution",
+                    status="failed",
+                    explanation=f"Invalid calendar date '{as_of_date}'. Expected ISO format YYYY-MM-DD.",
+                    duration_ms=s1_dur,
+                    metadata={"ticker": ticker, "provided_date": as_of_date},
+                    error_message=f"Invalid date format '{as_of_date}'. Use YYYY-MM-DD.",
+                )
+                for idx, (sid, sname) in enumerate(remaining_stage_defs, start=2):
+                    add_stage(
+                        order=idx,
+                        stage_id=sid,
+                        stage_name=sname,
+                        status="skipped",
+                        explanation="Skipped because Stage 1 date validation failed.",
+                    )
+                total_dur = (time.perf_counter() - total_start) * 1000
+                return PredictionResponse(
+                    status="unavailable",
+                    inference_type="failed",
+                    ticker=ticker,
+                    target_horizon="5-trading-session (T+1 open to T+5 close)",
+                    message=f"Invalid decision date '{as_of_date}'. Expected format YYYY-MM-DD.",
+                    limitations=["Invalid date parameter."],
+                    is_experimental=True,
+                    prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                    component_statuses=self._build_component_statuses(
+                        market_status="skipped",
+                        market_utilized=False,
+                        market_note="Skipped due to invalid date format.",
+                        fin_status="skipped",
+                        fin_utilized=False,
+                        fin_note="Skipped due to invalid date format.",
+                    ),
+                    pipeline_stages=stages,
+                    total_execution_ms=round(total_dur, 2),
+                )
 
         comp_name = COMPANY_CATALOG[ticker]["company_name"]
         comp_id = COMPANY_CATALOG[ticker]["company_id"]
@@ -958,12 +1151,22 @@ class DashboardService:
         )
 
         # -------------------------------------------------------------
-        # BRANCH: Phase 8 specialist or combined models
+        # BRANCH: Phase 8R.2 specialist or combined models (archive lookup)
         # -------------------------------------------------------------
         if active_model in ("m_financial_specialist", "m_combined"):
+            self._ensure_phase8_initialized()
             is_specialist = active_model == "m_financial_specialist"
+            n_fin = len(PHASE8_FINANCIAL_FEATURES)
+            n_mkt = len(PHASE8_MARKET_FEATURES)
             feats = PHASE8_FINANCIAL_FEATURES if is_specialist else PHASE8_MARKET_FEATURES + PHASE8_FINANCIAL_FEATURES
             modalities = ["sec_xbrl_financial_reports"] if is_specialist else ["market_price_volume", "sec_xbrl_financial_reports"]
+
+            archive_bounds = "2020-01-08 to 2023-12-20"
+            if self._phase8_predictions_df is not None and not self._phase8_predictions_df.empty:
+                archive_bounds = (
+                    f"{self._phase8_predictions_df['trading_date'].min()} to "
+                    f"{self._phase8_predictions_df['trading_date'].max()}"
+                )
 
             # If no as_of_date is provided, historical date is required
             if not as_of_date:
@@ -980,11 +1183,11 @@ class DashboardService:
                     stage_name=stage2_name,
                     status="unavailable",
                     explanation=(
-                        f"Historical research date parameter required for {active_model} (valid range: 2020-01-08 to 2023-12-20). "
-                        "Phase 8 models were evaluated retrospectively without deploying live real-time SEC ingestion pipelines."
+                        f"Historical research date parameter required for {active_model} (valid range: {archive_bounds}). "
+                        "Phase 8R.2 models were evaluated strictly out-of-sample without deploying live SEC ingestion pipelines."
                     ),
                     duration_ms=s2_dur,
-                    metadata={"requested_date": None, "model_id": active_model, "modalities": modalities},
+                    metadata={"requested_date": None, "model_id": active_model, "modalities": modalities, "archive_bounds": archive_bounds},
                     error_message="Historical research date parameter required.",
                 )
                 add_stage(
@@ -1008,11 +1211,11 @@ class DashboardService:
                     status="unavailable",
                     explanation=(
                         f"Live runtime inference for '{active_model}' is unavailable without an historical research date. "
-                        "Phase 8 models evaluated historical holdouts without persisting live runtime estimators (.pkl/.joblib) "
-                        "or live SEC ingestion pipelines to disk. Please specify an historical date between 2020-01-08 and 2023-12-20."
+                        "Phase 8R.2 models evaluated historical periods without persisting live runtime estimators (.pkl/.joblib) "
+                        f"or live SEC ingestion pipelines to disk. Please specify an historical date within {archive_bounds}."
                     ),
                     metadata={"model_id": active_model, "live_estimator_persisted": False},
-                    error_message="Historical research date required to query verified Phase 8 prediction archive.",
+                    error_message="Historical research date required to query verified Phase 8R.2 prediction archive.",
                 )
                 for idx, (sid, sname) in enumerate(remaining_stage_defs[4:], start=6):
                     add_stage(
@@ -1030,36 +1233,52 @@ class DashboardService:
                     company_id=comp_id,
                     target_horizon="5-trading-session (T+1 open to T+5 close) sector-neutral excess return",
                     model_id=active_model,
+                    model_version="Phase 8R.2 (Historical Research Archive)",
+                    prediction_timestamp=datetime.now(timezone.utc).isoformat(),
                     features_used=feats,
                     modalities_used=modalities,
                     message=(
                         f"Live runtime inference for '{active_model}' is unavailable without an historical research date. "
-                        "Phase 8 models evaluated historical holdouts without persisting live runtime estimators (.pkl/.joblib) "
-                        "or live SEC ingestion pipelines to disk. Please specify an historical date between 2020-01-08 and 2023-12-20."
+                        "Phase 8R.2 models evaluated historical periods without persisting live runtime estimators (.pkl/.joblib) "
+                        f"or live SEC ingestion pipelines to disk. Please specify an historical date within {archive_bounds}."
                     ),
                     limitations=[
                         "No fitted estimator (.joblib/.pkl) persisted on disk for live execution.",
                         "Live SEC XBRL ingestion pipeline not implemented for real-time inference.",
                         "Never fabricate predictions or substitute market-only model.",
                     ],
+                    warnings=["Financial News specialist unavailable (Phase 9 planned)."],
+                    component_statuses=self._build_component_statuses(
+                        market_status="not_used" if is_specialist else "unavailable",
+                        market_utilized=False,
+                        market_note="Not used by m_financial_specialist." if is_specialist else "Awaiting valid historical archive date.",
+                        fin_status="unavailable",
+                        fin_utilized=False,
+                        fin_note="Requires historical research date (archive lookup only; no live SEC runtime estimator).",
+                    ),
                     is_experimental=True,
                     pipeline_stages=stages,
                     total_execution_ms=round(total_dur, 2),
                 )
 
-            # Query SEC facts summary and PIT features
+            # Resolve calendar + query SEC facts summary and PIT features
+            cal = self._resolve_decision_calendar(as_of_date)
+            cal_meta = self._calendar_meta(cal)
+            decision_cutoff_utc = cal["session_close_utc"]
             sec_info = self._get_sec_facts_summary(ticker, as_of_date)
             pit_feats = self._get_company_phase8_pit_features(ticker, as_of_date)
 
             # Also resolve market close price for denominator / combined market features
             df_mkt = self._market_data_cache.get(ticker)
             close_price = None
+            market_latest_date = None
             if df_mkt is not None and not df_mkt.empty:
+                market_latest_date = str(df_mkt["trading_date"].max())
                 mkt_match = df_mkt[df_mkt["trading_date"] == as_of_date]
                 if not mkt_match.empty:
                     close_price = round(float(mkt_match.iloc[0]["close"]), 4)
 
-            # Check if SEC facts exist for this entity
+            # Check if SEC facts exist for this entity before cutoff
             if not sec_info["has_facts"]:
                 s2_start = time.perf_counter()
                 s2_dur = (time.perf_counter() - s2_start) * 1000
@@ -1073,10 +1292,20 @@ class DashboardService:
                     stage_id="2_market_data_retrieval",
                     stage_name=stage2_name,
                     status="unavailable",
-                    explanation=f"No SEC XBRL facts found for {ticker} (CIK: {comp_cik}) prior to decision cutoff {as_of_date} 21:00 UTC.",
+                    explanation=(
+                        f"No SEC XBRL facts found for {ticker} (CIK: {comp_cik}) prior to exchange close cutoff "
+                        f"{decision_cutoff_utc} ({cal['session_close_et']}, session {cal['exchange_session_date']})."
+                    ),
                     duration_ms=s2_dur,
-                    metadata={"requested_date": as_of_date, "cik": comp_cik, "facts_count": 0, "facts_source": "phase8_financial_facts.parquet"},
-                    error_message=f"No SEC facts found for {ticker} prior to {as_of_date}.",
+                    metadata={
+                        "requested_date": as_of_date,
+                        "exchange_session_date": cal["exchange_session_date"],
+                        "decision_cutoff_utc": decision_cutoff_utc,
+                        "cik": comp_cik,
+                        "facts_count": 0,
+                        "facts_source": "phase8_financial_facts.parquet",
+                    },
+                    error_message=f"No SEC facts found for {ticker} prior to {decision_cutoff_utc}.",
                 )
                 for idx, (sid, sname) in enumerate(remaining_stage_defs[1:], start=3):
                     add_stage(
@@ -1092,15 +1321,28 @@ class DashboardService:
                     inference_type="unavailable",
                     ticker=ticker,
                     company_id=comp_id,
+                    as_of_timestamp=decision_cutoff_utc,
                     target_horizon="5-trading-session (T+1 open to T+5 close) sector-neutral excess return",
                     model_id=active_model,
+                    model_version="Phase 8R.2 (Historical Research Archive)",
+                    prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                    calendar_context=cal_meta,
                     features_used=feats,
                     modalities_used=modalities,
-                    message=f"No Phase 8 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside the 2020-2023 evaluation window.",
+                    message=f"No Phase 8R.2 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside {archive_bounds}.",
                     limitations=[
-                        "Date outside Phase 8 research panel bounds (2020-01-08 to 2023-12-20).",
+                        f"Date outside Phase 8R.2 research panel bounds ({archive_bounds}) or non-trading day.",
                         "Missing SEC EDGAR XBRL filings for requested date cutoff.",
                     ],
+                    warnings=["Financial News specialist unavailable (Phase 9 planned)."],
+                    component_statuses=self._build_component_statuses(
+                        market_status="not_used" if is_specialist else ("available" if close_price else "unavailable"),
+                        market_utilized=False,
+                        market_note="Not used." if is_specialist else f"Cached market close series ends {market_latest_date}.",
+                        fin_status="unavailable",
+                        fin_utilized=False,
+                        fin_note=f"No SEC facts before {decision_cutoff_utc}.",
+                    ),
                     is_experimental=True,
                     pipeline_stages=stages,
                     total_execution_ms=round(total_dur, 2),
@@ -1116,13 +1358,18 @@ class DashboardService:
                     stage_name="SEC XBRL Financial Facts Retrieval & Session Resolution",
                     status="completed",
                     explanation=(
-                        f"Retrieved {sec_info['facts_count']:,} SEC XBRL facts for CIK {comp_cik} before decision cutoff {as_of_date} 21:00 UTC. "
+                        f"Retrieved {sec_info['facts_count']:,} SEC XBRL facts for CIK {comp_cik} before exchange cutoff "
+                        f"{decision_cutoff_utc} ({cal['session_close_et']}, session {cal['exchange_session_date']}). "
                         f"Latest filing: Form {sec_info['latest_form']} (accepted {sec_info['latest_acceptance_timestamp']}). "
                         f"Market close ${close_price if close_price else 'N/A'} used strictly for valuation denominators (technical indicators not used)."
                     ),
                     duration_ms=s2_dur,
                     metadata={
                         "requested_date": as_of_date,
+                        "exchange_session_date": cal["exchange_session_date"],
+                        "decision_cutoff_utc": decision_cutoff_utc,
+                        "tz_abbreviation": cal["tz_abbreviation"],
+                        "is_early_close": cal["is_early_close"],
                         "cik": comp_cik,
                         "facts_count": sec_info["facts_count"],
                         "total_historical_facts": sec_info["total_historical_facts"],
@@ -1142,11 +1389,13 @@ class DashboardService:
                     status="completed",
                     explanation=(
                         f"Retrieved market session {as_of_date} (Close: ${close_price if close_price else 'N/A'}) AND "
-                        f"{sec_info['facts_count']:,} SEC XBRL facts for CIK {comp_cik} (Latest: Form {sec_info['latest_form']} accepted {sec_info['latest_acceptance_timestamp']})."
+                        f"{sec_info['facts_count']:,} SEC XBRL facts for CIK {comp_cik} prior to {decision_cutoff_utc} ({cal['session_close_et']}). "
+                        f"Latest filing: Form {sec_info['latest_form']} accepted {sec_info['latest_acceptance_timestamp']}."
                     ),
                     duration_ms=s2_dur,
                     metadata={
-                        "session_date": as_of_date,
+                        "session_date": cal["exchange_session_date"],
+                        "decision_cutoff_utc": decision_cutoff_utc,
                         "close_price": close_price,
                         "cik": comp_cik,
                         "facts_count": sec_info["facts_count"],
@@ -1170,13 +1419,17 @@ class DashboardService:
                     stage_name="Point-in-Time SEC Filing Eligibility & Temporal Invariants",
                     status="completed",
                     explanation=(
-                        f"Enforced strict SEC PIT invariant: zero lookahead (acceptance <= {as_of_date} 21:00 UTC). "
-                        f"Filing age: {filing_age if filing_age is not None else 'N/A'} days (Stale > 180d: {is_stale}). "
-                        "Restatements after cutoff isolated; amendments filed before cutoff supersede prior reports."
+                        f"Enforced strict SEC PIT invariant under {cal['timezone']}: zero lookahead "
+                        f"(acceptance <= {decision_cutoff_utc} / {cal['session_close_et']}). "
+                        f"Dynamic PIT filing age: {filing_age if filing_age is not None else 'N/A'} days (Stale > 180d: {is_stale}). "
+                        "Duration mixing prevented (discrete quarterly vs YTD isolated); restatements after cutoff excluded."
                     ),
                     duration_ms=s3_dur,
                     metadata={
-                        "decision_timestamp": f"{as_of_date}T21:00:00Z",
+                        "decision_timestamp": decision_cutoff_utc,
+                        "exchange_session_date": cal["exchange_session_date"],
+                        "dst_active": cal["dst_active"],
+                        "is_early_close": cal["is_early_close"],
                         "latest_filing_acceptance_timestamp": sec_info["latest_acceptance_timestamp"],
                         "filing_age_days": filing_age,
                         "is_stale_180": is_stale,
@@ -1192,12 +1445,15 @@ class DashboardService:
                     stage_name="Point-in-Time Multi-Modal Eligibility & Temporal Safeguards",
                     status="completed",
                     explanation=(
-                        f"Enforced dual PIT safeguards: market execution invariant (T close -> T+1 open -> T+5 close) AND "
-                        f"SEC zero-lookahead (acceptance <= {as_of_date} 21:00 UTC). Filing age: {filing_age if filing_age is not None else 'N/A'} days."
+                        f"Enforced dual PIT safeguards ({cal['timezone']}): market execution invariant (T close -> T+1 open -> T+5 close) AND "
+                        f"SEC zero-lookahead (acceptance <= {decision_cutoff_utc} / {cal['session_close_et']}). Filing age: {filing_age if filing_age is not None else 'N/A'} days."
                     ),
                     duration_ms=s3_dur,
                     metadata={
-                        "decision_timestamp": f"{as_of_date}T21:00:00Z",
+                        "decision_timestamp": decision_cutoff_utc,
+                        "exchange_session_date": cal["exchange_session_date"],
+                        "dst_active": cal["dst_active"],
+                        "is_early_close": cal["is_early_close"],
                         "execution_timing": "T+1 Open",
                         "evaluation_timing": "T+5 Close",
                         "latest_filing_acceptance_timestamp": sec_info["latest_acceptance_timestamp"],
@@ -1208,7 +1464,7 @@ class DashboardService:
                     },
                 )
 
-            # STAGE 4: Feature Engineering Validation
+            # STAGE 4: Feature Engineering Validation (17 financial / 32 combined)
             s4_start = time.perf_counter()
             missing_fin = sum(1 for k in PHASE8_FINANCIAL_FEATURES if not pit_feats or pit_feats.get(k) is None)
             s4_dur = (time.perf_counter() - s4_start) * 1000
@@ -1219,15 +1475,15 @@ class DashboardService:
                     stage_name="SEC Financial Reports Feature Engineering & Completeness Validation",
                     status="completed",
                     explanation=(
-                        f"Engineered 15 point-in-time financial features (profitability, capital structure, cash flow quality, accruals, valuation). "
-                        f"Missing/NaN features: {missing_fin} of 15. Market technical indicators: 0 used."
+                        f"Validated {n_fin} Phase 8R.2 remediated point-in-time financial features (duration-safe margins, separated LT debt & total liabilities ratios, flow yields, accruals, dynamic filing age). "
+                        f"Missing/NaN features: {missing_fin} of {n_fin}. Market technical indicators: 0 used."
                     ),
                     duration_ms=s4_dur,
                     metadata={
                         "model_id": "m_financial_specialist",
-                        "required_feature_count": 15,
+                        "required_feature_count": n_fin,
                         "technical_features_count": 0,
-                        "financial_features_count": 15,
+                        "financial_features_count": n_fin,
                         "missing_feature_count": missing_fin,
                         "financial_features": PHASE8_FINANCIAL_FEATURES,
                         "features": PHASE8_FINANCIAL_FEATURES,
@@ -1240,15 +1496,15 @@ class DashboardService:
                     stage_name="Combined Multi-Modal Feature Engineering & Completeness Validation",
                     status="completed",
                     explanation=(
-                        f"Validated 30 combined features (15 cleaned market indicators + 15 fundamental financial ratios). "
-                        f"Missing financial features: {missing_fin} of 15."
+                        f"Validated {n_mkt + n_fin} combined Phase 8R.2 features ({n_mkt} cleaned market indicators + {n_fin} remediated financial features). "
+                        f"Missing financial features: {missing_fin} of {n_fin}."
                     ),
                     duration_ms=s4_dur,
                     metadata={
                         "model_id": "m_combined",
-                        "required_feature_count": 30,
-                        "technical_features_count": 15,
-                        "financial_features_count": 15,
+                        "required_feature_count": n_mkt + n_fin,
+                        "technical_features_count": n_mkt,
+                        "financial_features_count": n_fin,
                         "missing_financial_feature_count": missing_fin,
                         "market_features": PHASE8_MARKET_FEATURES,
                         "financial_features": PHASE8_FINANCIAL_FEATURES,
@@ -1258,7 +1514,6 @@ class DashboardService:
 
             # STAGE 5: Model Artifact Resolution
             s5_start = time.perf_counter()
-            self._ensure_phase8_initialized()
             sub = pd.DataFrame()
             if self._phase8_predictions_df is not None and not self._phase8_predictions_df.empty:
                 sub = self._phase8_predictions_df[
@@ -1271,12 +1526,19 @@ class DashboardService:
                 add_stage(
                     order=5,
                     stage_id="5_model_artifact_resolution",
-                    stage_name="Model & Artifact Resolution (Archive Verification)",
+                    stage_name="Model & Artifact Resolution (Phase 8R.2 Archive Verification)",
                     status="unavailable",
-                    explanation=f"No Phase 8 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside the 2020-2023 evaluation window.",
+                    explanation=f"No Phase 8R.2 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside {archive_bounds}.",
                     duration_ms=s5_dur,
-                    metadata={"requested_date": as_of_date, "archive_bounds": "2020-01-08 to 2023-12-20", "archive_source": "phase8_financial_predictions.parquet"},
-                    error_message=f"Date {as_of_date} not found in Phase 8 archive.",
+                    metadata={
+                        "requested_date": as_of_date,
+                        "archive_bounds": archive_bounds,
+                        "archive_sources": [
+                            "data/processed/research/phase8/phase8r2_predictions_development.parquet",
+                            "data/processed/research/phase8/phase8r2_predictions_final_holdout.parquet",
+                        ],
+                    },
+                    error_message=f"Date {as_of_date} not found in Phase 8R.2 archive.",
                 )
                 for idx, (sid, sname) in enumerate(remaining_stage_defs[4:], start=6):
                     add_stage(
@@ -1284,7 +1546,7 @@ class DashboardService:
                         stage_id=sid,
                         stage_name=sname,
                         status="unavailable",
-                        explanation="Unavailable because observation was not in Phase 8 archive.",
+                        explanation="Unavailable because observation was not in Phase 8R.2 archive.",
                     )
                 total_dur = (time.perf_counter() - total_start) * 1000
                 return PredictionResponse(
@@ -1292,33 +1554,83 @@ class DashboardService:
                     inference_type="unavailable",
                     ticker=ticker,
                     company_id=comp_id,
+                    as_of_timestamp=decision_cutoff_utc,
                     target_horizon="5-trading-session (T+1 open to T+5 close) sector-neutral excess return",
                     model_id=active_model,
+                    model_version="Phase 8R.2 (Historical Research Archive)",
+                    prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                    calendar_context=cal_meta,
                     features_used=feats,
                     modalities_used=modalities,
-                    message=f"No Phase 8 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside the 2020-2023 evaluation window.",
+                    message=f"No Phase 8R.2 research prediction found for {ticker} on date {as_of_date}. Observation may be a non-trading date or outside {archive_bounds}.",
                     limitations=[
-                        "Date outside Phase 8 research panel bounds (2020-01-08 to 2023-12-20).",
+                        f"Date outside Phase 8R.2 research panel bounds ({archive_bounds}).",
                         "Live model fitting on ad-hoc dates is prohibited to avoid lookahead bias.",
                     ],
+                    warnings=["Financial News specialist unavailable (Phase 9 planned)."],
+                    component_statuses=self._build_component_statuses(
+                        market_status="not_used" if is_specialist else ("available" if close_price else "unavailable"),
+                        market_utilized=False,
+                        market_note="Not used." if is_specialist else "Archived record missing for this date.",
+                        fin_status="unavailable",
+                        fin_utilized=False,
+                        fin_note=f"No archived record for {ticker} on {as_of_date} (valid bounds: {archive_bounds}).",
+                    ),
                     is_experimental=True,
                     pipeline_stages=stages,
                     total_execution_ms=round(total_dur, 2),
                 )
 
+            row_rec = sub.iloc[0]
+            row_split = str(row_rec.get("split", "development"))
+            row_fold = int(row_rec.get("fold", -1)) if pd.notna(row_rec.get("fold")) else -1
+            archive_file = str(
+                row_rec.get(
+                    "source_artifact",
+                    "data/processed/research/phase8/phase8r2_predictions_final_holdout.parquet"
+                    if row_split == "holdout"
+                    else "data/processed/research/phase8/phase8r2_predictions_development.parquet",
+                )
+            )
+            tuned_alpha = None
+            if self._phase8_research_summary:
+                if row_split == "holdout":
+                    tuned_alpha = (
+                        self._phase8_research_summary.get("holdout_results", {})
+                        .get(active_model, {})
+                        .get("meta", {})
+                        .get("best_alpha")
+                    )
+                else:
+                    tuned_alpha = (
+                        self._phase8_research_summary.get("development_results", {})
+                        .get(active_model, {})
+                        .get("folds", {})
+                        .get(str(row_fold), {})
+                        .get("meta", {})
+                        .get("best_alpha")
+                    )
+
+            alpha_str = f"alpha={tuned_alpha}" if tuned_alpha is not None else "fold-tuned alpha"
             s5_dur = (time.perf_counter() - s5_start) * 1000
             add_stage(
                 order=5,
                 stage_id="5_model_artifact_resolution",
-                stage_name="Model & Artifact Resolution (Archive Verification)",
+                stage_name="Model & Artifact Resolution (Phase 8R.2 Archive Verification)",
                 status="completed",
-                explanation=f"Retrieved verified out-of-sample research record from Phase 8 archive for session {as_of_date}. (Note: Phase 8 estimators were evaluated fold-by-fold without persisting .joblib files; this query resolves the authenticated out-of-sample record).",
+                explanation=(
+                    f"Resolved verified out-of-sample Phase 8R.2 archive record from {archive_file} "
+                    f"(split: {row_split}, fold: {row_fold if row_fold >= 0 else 'reused_2022_2023_benchmark'}, Ridge {alpha_str}). "
+                    "(No live runtime .joblib model deployed)."
+                ),
                 duration_ms=s5_dur,
                 metadata={
                     "model_id": active_model,
-                    "archive_source": "phase8_financial_predictions.parquet",
-                    "algorithm": "Ridge (alpha=1000.0, sector-neutral)",
-                    "training_folds": "Walk-Forward Folds 1-4 & 2022-2023 Holdout",
+                    "archive_source": archive_file,
+                    "split": row_split,
+                    "fold": row_fold,
+                    "algorithm": f"Ridge ({alpha_str}, sector-neutral)",
+                    "tuned_alpha": tuned_alpha,
                     "live_estimator_persisted": False,
                     "is_historical_archive_record": True,
                 },
@@ -1332,7 +1644,7 @@ class DashboardService:
                 stage_id="6_preprocessing_transformation",
                 stage_name="Preprocessing & Normalization (Research Pipeline)",
                 status="completed",
-                explanation="Historical financial features were preprocessed with median imputation and StandardScaler strictly fitted on training folds during Phase 8 research protocol.",
+                explanation="Historical features were preprocessed with median imputation and StandardScaler strictly fitted on training folds during Phase 8R.2 protocol.",
                 duration_ms=s6_dur,
                 metadata={
                     "pipeline": "SimpleImputer(strategy='median') -> StandardScaler()",
@@ -1341,44 +1653,95 @@ class DashboardService:
                 },
             )
 
-            # STAGE 7: Model Inference Execution vs Archive Lookup
+            # STAGE 7: Archive Lookup Execution
             s7_start = time.perf_counter()
             col_name = "pred_m_financial_specialist" if is_specialist else "pred_m_combined"
-            pred_val = float(sub[col_name].iloc[0])
-            cid = str(sub["company_id"].iloc[0])
+            pred_val = float(row_rec[col_name])
+            cid = str(row_rec["company_id"])
             pct_formatted = f"{'+' if pred_val >= 0 else ''}{pred_val * 100:.2f}%"
             s7_dur = (time.perf_counter() - s7_start) * 1000
             add_stage(
                 order=7,
                 stage_id="7_model_inference_execution",
-                stage_name="Historical Prediction Archive Lookup (Phase 8)",
+                stage_name="Historical Prediction Archive Lookup (Phase 8R.2)",
                 status="completed",
-                explanation=f"Retrieved authenticated out-of-sample research prediction: {pred_val:+.6f} ({pct_formatted}) from Phase 8 archive for session {as_of_date}. (Never mislabeled as live inference).",
+                explanation=f"Retrieved authenticated out-of-sample research prediction: {pred_val:+.6f} ({pct_formatted}) from {archive_file} for session {as_of_date}. (Never mislabeled as live inference).",
                 duration_ms=s7_dur,
                 metadata={
                     "predicted_value_raw": round(pred_val, 6),
                     "archive_column": col_name,
                     "inference_mode": "archived_historical_record",
-                    "archive_source": "phase8_financial_predictions.parquet",
+                    "archive_source": archive_file,
                     "is_live_inference": False,
                 },
             )
 
             # STAGE 8: Output Validation & Response Assembly
             s8_start = time.perf_counter()
+            ho_res = (self._phase8_research_summary or {}).get("holdout_results", {})
+            ho_delta = ho_res.get("incremental_delta", {})
+            ho_spec = ho_res.get("m_financial_specialist", {}).get("ic_pooled_holdout", {})
+            comb_econ = ho_res.get("m_combined", {}).get("economic_sim", {})
+            d_p = ho_delta.get("delta_hac_pvalue")
+            sp_p = ho_spec.get("hac_pvalue")
+            net_10 = comb_econ.get("cost_scenarios", {}).get("10bps", {}).get("net_sharpe")
+            net_30 = comb_econ.get("cost_scenarios", {}).get("30bps", {}).get("net_sharpe")
+
+            stat_note = (
+                f"Phase 8R.2 evaluation found statistically insignificant incremental alpha over market baseline "
+                f"(reused benchmark delta HAC p = {d_p:.4f}, specialist p = {sp_p:.4f})."
+                if d_p is not None and sp_p is not None else
+                "Phase 8R.2 evaluation found statistically insignificant incremental predictive power over market baseline."
+            )
+            econ_note = (
+                f"Combined model net Sharpe turns negative ({net_10:.2f} to {net_30:.2f}) once 10-30 bps friction is deducted."
+                if net_10 is not None and net_30 is not None else
+                "Economic simulation demonstrates negative net Sharpe once realistic transaction friction (10-30 bps) is deducted."
+            )
+
             limitations = [
                 "RESEARCH FORECAST ONLY. Not financial advice or a live trading signal.",
-                "Phase 8 research found statistically zero incremental predictive power over market baseline (holdout delta p = 0.3468, specialist p = 0.8893).",
-                "Economic simulation demonstrates negative net Sharpe ratio (-1.29 to -5.19) once transaction friction (10-30 bps) is deducted.",
-                "No live runtime estimators (.joblib/.pkl) were serialized to disk; predictions are strictly historical out-of-sample research records.",
+                stat_note,
+                econ_note,
+                "No live runtime estimators (.joblib/.pkl) approved or serialized; predictions are strictly Phase 8R.2 historical archive records.",
             ]
+            warnings = ["Financial News specialist unavailable (Phase 9 planned; no news signal included)."]
+            if row_split == "holdout":
+                warnings.append("2022-2023 split is a reused historical benchmark, not a fresh blind holdout.")
+            if is_stale:
+                warnings.append(f"Latest SEC filing is stale ({filing_age} days > 180d threshold).")
+            if missing_fin > 0:
+                warnings.append(f"{missing_fin} of {n_fin} financial ratio inputs missing/NaN on {as_of_date}.")
+
+            freshness_info = {
+                "market_latest_date": market_latest_date,
+                "sec_latest_acceptance_timestamp": sec_info["latest_acceptance_timestamp"],
+                "sec_latest_form": sec_info["latest_form"],
+                "filing_age_days": filing_age,
+                "is_stale_180": is_stale,
+                "missing_financial_features": missing_fin,
+                "stale_warning": f"Filing age {filing_age}d exceeds 180d threshold" if is_stale else None,
+            }
+            comp_statuses = self._build_component_statuses(
+                market_status="not_used" if is_specialist else "archived_lookup",
+                market_utilized=not is_specialist,
+                market_note=(
+                    "Excluded intentionally from m_financial_specialist."
+                    if is_specialist else
+                    f"{n_mkt} market technical indicators archived in Phase 8R.2 m_combined."
+                ),
+                fin_status="archived_lookup",
+                fin_utilized=True,
+                fin_note=f"{n_fin} remediated PIT SEC XBRL features archived in Phase 8R.2 (filing age: {filing_age if filing_age is not None else 'N/A'}d).",
+            )
+
             s8_dur = (time.perf_counter() - s8_start) * 1000
             add_stage(
                 order=8,
                 stage_id="8_output_validation_assembly",
                 stage_name="Output Validation & Response Assembly",
                 status="completed",
-                explanation="Validated prediction bounds, formatted percentage return, and bound institutional limitations and disclaimers.",
+                explanation="Validated prediction bounds, formatted percentage return, and attached Phase 8R.2 limitations and 3-component statuses.",
                 duration_ms=s8_dur,
                 metadata={"formatted_pct": pct_formatted, "bounds_valid": True, "disclaimers_bound": len(limitations)},
             )
@@ -1389,14 +1752,20 @@ class DashboardService:
                 inference_type="archived_historical_prediction",
                 ticker=ticker,
                 company_id=cid,
-                as_of_timestamp=f"{as_of_date}T21:00:00Z",
+                as_of_timestamp=decision_cutoff_utc,
                 target_horizon="5-trading-session (T+1 open to T+5 close) sector-neutral excess return",
                 predicted_forward_return=round(pred_val, 6),
                 predicted_forward_return_pct=pct_formatted,
-                model_id=f"Phase 8 {active_model} (Ridge alpha=1000.0, sector-neutral)",
+                model_id=f"Phase 8R.2 {active_model} (Ridge {alpha_str}, sector-neutral)",
+                model_version="Phase 8R.2 (Historical Research Archive)",
+                prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                calendar_context=cal_meta,
+                data_freshness=freshness_info,
+                warnings=warnings,
+                component_statuses=comp_statuses,
                 features_used=feats,
                 modalities_used=modalities,
-                message=f"Verified out-of-sample research prediction retrieved from Phase 8 archive for session {as_of_date}.",
+                message=f"Verified Phase 8R.2 out-of-sample research prediction retrieved from {archive_file} for session {as_of_date}.",
                 limitations=limitations,
                 is_experimental=True,
                 pipeline_stages=stages,
@@ -1445,16 +1814,30 @@ class DashboardService:
         if as_of_date:
             row_df = df[df["trading_date"] == as_of_date]
             if row_df.empty:
+                cal_miss = self._resolve_decision_calendar(as_of_date)
+                reason_tag = (
+                    "weekend" if cal_miss["is_weekend"]
+                    else "US exchange holiday" if cal_miss["is_market_holiday"]
+                    else "outside cached historical bounds"
+                )
                 s2_dur = (time.perf_counter() - s2_start) * 1000
                 add_stage(
                     order=2,
                     stage_id="2_market_data_retrieval",
                     stage_name="Historical Market Data Retrieval & Session Resolution",
                     status="unavailable",
-                    explanation=f"No trading session found for {ticker} on date {as_of_date}. Observation may be a weekend, market holiday, or outside historical bounds.",
+                    explanation=(
+                        f"No trading session found for {ticker} on {as_of_date} ({reason_tag}; "
+                        f"most recent prior US session: {cal_miss['exchange_session_date']})."
+                    ),
                     duration_ms=s2_dur,
-                    metadata={"requested_date": as_of_date, "available_bounds": f"{df['trading_date'].min()} to {df['trading_date'].max()}"},
-                    error_message=f"Session date {as_of_date} not in market data.",
+                    metadata={
+                        "requested_date": as_of_date,
+                        "reason_tag": reason_tag,
+                        "nearest_prior_session": cal_miss["exchange_session_date"],
+                        "available_bounds": f"{df['trading_date'].min()} to {df['trading_date'].max()}",
+                    },
+                    error_message=f"Session date {as_of_date} not in market data ({reason_tag}).",
                 )
                 for idx, (sid, sname) in enumerate(remaining_stage_defs[1:], start=3):
                     add_stage(
@@ -1471,8 +1854,20 @@ class DashboardService:
                     ticker=ticker,
                     company_id=comp_id,
                     target_horizon="5-trading-session (T+1 open to T+5 close)",
-                    message=f"No market session found for {ticker} on date {as_of_date}.",
-                    limitations=["Date is either a weekend/holiday or outside historical dataset bounds."],
+                    model_version="Ridge-Market-Only-v1-Prototype",
+                    prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+                    calendar_context=self._calendar_meta(cal_miss),
+                    message=f"No market session found for {ticker} on date {as_of_date} ({reason_tag}).",
+                    limitations=[f"Requested date {as_of_date} is a {reason_tag}."],
+                    warnings=["Financial News specialist unavailable (Phase 9 planned)."],
+                    component_statuses=self._build_component_statuses(
+                        market_status="unavailable",
+                        market_utilized=False,
+                        market_note=f"No market bar on {as_of_date} ({reason_tag}).",
+                        fin_status="not_used",
+                        fin_utilized=False,
+                        fin_note="Financial features are not used by m_market_only.",
+                    ),
                     is_experimental=True,
                     pipeline_stages=stages,
                     total_execution_ms=round(total_dur, 2),
@@ -1482,6 +1877,7 @@ class DashboardService:
 
         row = row_df.iloc[0]
         decision_date = str(row["trading_date"])
+        market_latest_date = str(df["trading_date"].max())
         s2_dur = (time.perf_counter() - s2_start) * 1000
         add_stage(
             order=2,
@@ -1503,7 +1899,9 @@ class DashboardService:
 
         # STAGE 3: Point-in-Time Eligibility & Temporal Safeguards
         s3_start = time.perf_counter()
-        decision_timestamp = f"{decision_date}T21:00:00Z"
+        cal_mkt = self._resolve_decision_calendar(decision_date)
+        cal_mkt_meta = self._calendar_meta(cal_mkt)
+        decision_timestamp = cal_mkt["session_close_utc"]
 
         # Executable PIT Check 1: Target leakage check — verify NO forward target columns exist in feature columns
         target_leak_cols = [c for c in self._model_feature_cols if c.startswith("target_")]
@@ -1528,6 +1926,7 @@ class DashboardService:
                 company_id=comp_id,
                 as_of_timestamp=decision_timestamp,
                 target_horizon="5-trading-session (T+1 open to T+5 close)",
+                calendar_context=cal_mkt_meta,
                 modalities_used=["market_price_volume"],
                 message="Target leakage violation in feature specification.",
                 limitations=["Lookahead violation."],
@@ -1547,13 +1946,19 @@ class DashboardService:
             stage_name="Point-in-Time Eligibility & Temporal Safeguards",
             status="completed",
             explanation=(
-                f"Validated PIT timing: decision stamped at session T close ({decision_date} 21:00 UTC), trade execution at T+1 open to T+5 close. "
-                f"Verified zero forward target columns in 17 feature inputs. Observation is {temporal_window} (Fold 3 training cutoff: 2020-03-23). "
+                f"Validated PIT timing ({cal_mkt['timezone']}): decision stamped at session T close "
+                f"({decision_timestamp} / {cal_mkt['session_close_et']}), trade execution at T+1 open to T+5 close. "
+                f"Verified zero forward target columns in {len(self._model_feature_cols)} feature inputs. "
+                f"Observation is {temporal_window} (Fold 3 training cutoff: 2020-03-23). "
                 "(Note: SEC filing acceptance timestamps not required for Market-Only)."
             ),
             duration_ms=s3_dur,
             metadata={
                 "decision_timestamp": decision_timestamp,
+                "exchange_session_date": cal_mkt["exchange_session_date"],
+                "tz_abbreviation": cal_mkt["tz_abbreviation"],
+                "dst_active": cal_mkt["dst_active"],
+                "is_early_close": cal_mkt["is_early_close"],
                 "execution_timing": "T+1 Open",
                 "evaluation_timing": "T+5 Close",
                 "training_cutoff_boundary": "2020-03-23 (Fold 3)",
@@ -1785,6 +2190,14 @@ class DashboardService:
 
         # STAGE 8: Output Validation & Response Assembly
         s8_start = time.perf_counter()
+        missing_mkt_count = len(missing_feats)
+        mkt_warnings = [
+            "Using in-memory prototype Ridge (Fold 3 slice), not a production-approved live model.",
+            "Financial Reports component excluded by design in m_market_only.",
+            "Financial News component unavailable (Phase 9 planned).",
+        ]
+        if missing_mkt_count > 0:
+            mkt_warnings.append(f"{missing_mkt_count} technical features were median-imputed at runtime.")
         limitations = [
             "EXPERIMENTAL RETURN PREDICTION ONLY. Not financial advice or an investment recommendation.",
             "PROTOTYPE ESTIMATOR: Fitted in-memory at service initialization on 2019-01-02 to 2020-03-23 training slice; not a serialized frozen research artifact.",
@@ -1798,7 +2211,7 @@ class DashboardService:
             stage_id="8_output_validation_assembly",
             stage_name="Output Validation & Response Assembly",
             status="completed",
-            explanation="Validated prediction bounds, formatted percentage return, and bound institutional limitations and disclaimers.",
+            explanation="Validated prediction bounds, formatted percentage return, and bound institutional limitations and 3-component provenance.",
             duration_ms=s8_dur,
             metadata={"formatted_pct": pct_formatted, "bounds_valid": True, "disclaimers_bound": len(limitations)},
         )
@@ -1814,6 +2227,25 @@ class DashboardService:
             predicted_forward_return=round(pred_val, 6),
             predicted_forward_return_pct=pct_formatted,
             model_id="Ridge-Market-Only-v1-Prototype (Alpha=1000.0, In-Memory Fold 3 Slice)",
+            model_version="Ridge-Market-Only-v1-Prototype (Not Production Approved)",
+            prediction_timestamp=datetime.now(timezone.utc).isoformat(),
+            calendar_context=cal_mkt_meta,
+            data_freshness={
+                "market_latest_date": market_latest_date,
+                "resolved_session_date": decision_date,
+                "missing_market_features": missing_mkt_count,
+                "sec_financial_facts_used": False,
+                "stale_warning": None,
+            },
+            warnings=mkt_warnings,
+            component_statuses=self._build_component_statuses(
+                market_status="fresh_runtime_inference",
+                market_utilized=True,
+                market_note=f"Executed {len(self._model_feature_cols)} technical indicators on {decision_date} settled bar.",
+                fin_status="not_used_by_model",
+                fin_utilized=False,
+                fin_note="Not utilized by m_market_only (available in historical archive modes m_financial_specialist / m_combined).",
+            ),
             features_used=self._model_feature_cols,
             modalities_used=["market_price_volume"],
             message=f"Genuine experimental forward-return prediction generated from session {decision_date} close data.",
@@ -1992,8 +2424,8 @@ class DashboardService:
 
     def get_phase5k_model_improvement_research(self) -> Dict[str, Any]:
         """Loads and returns Phase 5K model experiment and institutional portfolio artifacts."""
-        p_eval = Path("data/processed/research/phase5k/phase5k_model_experiment_results.json")
-        p_port = Path("data/processed/research/phase5k/phase5k_portfolio_simulation_results.json")
+        p_eval = DATA_DIR / "research" / "phase5k" / "phase5k_model_experiment_results.json"
+        p_port = DATA_DIR / "research" / "phase5k" / "phase5k_portfolio_simulation_results.json"
 
         if not p_eval.exists():
             return {
@@ -2007,6 +2439,29 @@ class DashboardService:
             if p_port.exists():
                 with open(p_port, "r", encoding="utf-8") as f:
                     data["portfolio_simulation"] = json.load(f)
+
+            # Enrich candidate metrics with honest governance & methodology metadata without altering metric values
+            agg = data.get("aggregate_model_metrics", {})
+            catalog = []
+            for model_id, m_data in agg.items():
+                meta_info = PHASE5K_CANDIDATE_METADATA.get(model_id, {
+                    "hypothesis_name": model_id,
+                    "category": "Research Candidate",
+                    "model_role": "Evaluated Research Candidate",
+                    "modality": "Market Price / Volume",
+                    "horizon": "5 trading sessions",
+                    "evaluation_window": data.get("metadata", {}).get("date_range", "2019-01-02 to 2020-06-10"),
+                    "approval_status": "Evaluated Only (Not Approved for Production)",
+                    "is_production_approved": False,
+                    "limitations": "Historical research candidate only.",
+                })
+                if isinstance(m_data, dict):
+                    for k, v in meta_info.items():
+                        m_data.setdefault(k, v)
+                catalog.append({"model_id": model_id, **meta_info})
+
+            data["model_catalog"] = catalog
+            data["source_artifact"] = "data/processed/research/phase5k/phase5k_model_experiment_results.json"
             data["status"] = "available"
             return data
         except Exception as e:
@@ -3186,46 +3641,244 @@ class DashboardService:
     # Phase 8 — Financial Reports Intelligence Model Integration
     # =====================================================================
 
+    def _resolve_decision_calendar(self, as_of_date: str) -> Dict[str, Any]:
+        """Resolves US exchange calendar session and UTC close cutoff via America/New_York DST rules."""
+        return MarketCalendar.resolve_session_cutoff(as_of_date)
+
+    @staticmethod
+    def _calendar_meta(cal: Dict[str, Any]) -> Dict[str, Any]:
+        """Returns a JSON-serializable calendar context dictionary (strips pd.Timestamp)."""
+        return {k: v for k, v in cal.items() if k != "session_close_utc_ts"}
+
+    @staticmethod
+    def _build_component_statuses(
+        market_status: str,
+        market_utilized: bool,
+        market_note: str,
+        fin_status: str,
+        fin_utilized: bool,
+        fin_note: str,
+    ) -> Dict[str, Any]:
+        """Builds explicit 3-component intelligence status without fabricating contributions."""
+        return {
+            "market_intelligence": {
+                "status": market_status,
+                "utilized": market_utilized,
+                "contribution_mode": "active" if market_utilized else "inactive",
+                "note": market_note,
+            },
+            "financial_reports_intelligence": {
+                "status": fin_status,
+                "utilized": fin_utilized,
+                "contribution_mode": "archived_research_lookup" if fin_utilized else "not_used_by_model",
+                "note": fin_note,
+            },
+            "financial_news_intelligence": {
+                "status": "unavailable",
+                "utilized": False,
+                "contribution_mode": "not_implemented",
+                "note": "Phase 9 planned — Financial News specialist not yet implemented or integrated into runtime inference.",
+            },
+        }
+
+    def _load_phase8r3_extensions(self) -> Dict[str, Any]:
+        """Loads read-only summary metadata from Phase 8R.3A.1-8R.3A.3 artifacts for UI/API governance."""
+        phase8_dir = DATA_DIR / "research" / "phase8"
+        extensions: Dict[str, Any] = {
+            "short_horizon_financial_branch_status": "CLOSED_NEGATIVE_NO_INCREMENTAL_GAIN",
+            "production_approved_models": [],
+            "phases": {},
+        }
+
+        p_a1 = phase8_dir / "phase8r3a1_experiment_results.json"
+        if p_a1.exists():
+            try:
+                with open(p_a1, "r", encoding="utf-8") as f:
+                    a1 = json.load(f)
+                horizon_summaries = {}
+                for hk, hv in a1.get("horizons", {}).items():
+                    models_out = {}
+                    for m_key, m_val in hv.get("benchmark_2022_2023_results", {}).items():
+                        if isinstance(m_val, dict):
+                            ic = m_val.get("ic", {})
+                            reg = m_val.get("regression", {})
+                            models_out[m_key] = {
+                                "family": m_val.get("family"),
+                                "modality": m_val.get("modality"),
+                                "benchmark_mean_ic": ic.get("mean_daily_ic"),
+                                "benchmark_hac_pvalue": ic.get("hac_pvalue"),
+                                "benchmark_rmse": reg.get("rmse"),
+                                "benchmark_mae": reg.get("mae"),
+                                "role": "Reused 2022-2023 Benchmark Candidate",
+                                "is_production_approved": False,
+                            }
+                    horizon_summaries[hk] = {
+                        "horizon_sessions": hv.get("horizon_sessions"),
+                        "target_col": hv.get("target_col"),
+                        "matched_cohort_rows": hv.get("matched_cohort_rows"),
+                        "dev_pooled_dates": hv.get("dev_pooled_dates"),
+                        "benchmark_dates": hv.get("benchmark_dates"),
+                        "underpowered_warning": (
+                            "63-day experiment has small non-overlapping sample count (~7.8 independent quarters in benchmark); treat as exploratory."
+                            if hk == "63d" else None
+                        ),
+                        "models": models_out,
+                    }
+                extensions["phases"]["phase8r3a1"] = {
+                    "title": "Phase 8R.3A.1 Multi-Horizon Conventional Model Comparison",
+                    "source_artifact": "data/processed/research/phase8/phase8r3a1_experiment_results.json",
+                    "benchmark_caveat": "2022-2023 period is a reused historical benchmark, not an untouched final holdout.",
+                    "horizons": horizon_summaries,
+                }
+            except Exception as e:
+                logger.warning(f"Could not parse phase8r3a1 results: {e}")
+
+        p_a2 = phase8_dir / "phase8r3a2_experiment_results.json"
+        if p_a2.exists():
+            try:
+                with open(p_a2, "r", encoding="utf-8") as f:
+                    a2 = json.load(f)
+                dev_models = a2.get("development_pooled_summary", {}).get("models", {})
+                bench_models = a2.get("benchmark_2022_2023_summary", {}).get("models", {})
+                gru_candidates = {}
+                for mk in set(dev_models.keys()) | set(bench_models.keys()):
+                    dm = dev_models.get(mk, {})
+                    bm = bench_models.get(mk, {})
+                    gru_candidates[mk] = {
+                        "dev_pooled_mean_ic": dm.get("ic", {}).get("mean_daily_ic"),
+                        "dev_pooled_hac_pvalue": dm.get("ic", {}).get("hac_pvalue"),
+                        "benchmark_mean_ic": bm.get("ic", {}).get("mean_daily_ic"),
+                        "benchmark_hac_pvalue": bm.get("ic", {}).get("hac_pvalue"),
+                        "status": "Reference Baseline" if mk == "train_mean" else "Evaluated — Not Selected",
+                        "is_production_approved": False,
+                    }
+                extensions["phases"]["phase8r3a2"] = {
+                    "title": "Phase 8R.3A.2 Controlled GRU Temporal Model Evaluation (21d)",
+                    "source_artifact": "data/processed/research/phase8/phase8r3a2_experiment_results.json",
+                    "horizon_sessions": a2.get("horizon_sessions", 21),
+                    "target_col": a2.get("target_col"),
+                    "selection_outcome": "NOT_SELECTED (GRU did not outperform conventional HistGBR/RandomForest baselines)",
+                    "models": gru_candidates,
+                }
+            except Exception as e:
+                logger.warning(f"Could not parse phase8r3a2 results: {e}")
+
+        p_a3 = phase8_dir / "phase8r3a3_experiment_results.json"
+        if p_a3.exists():
+            try:
+                with open(p_a3, "r", encoding="utf-8") as f:
+                    a3 = json.load(f)
+                bench_res = a3.get("benchmark_2022_2023_results", {})
+                bench_deltas = a3.get("benchmark_2022_2023_deltas", {})
+                key_models = {}
+                for mk, mv in bench_res.items():
+                    if isinstance(mv, dict) and "ic" in mv:
+                        key_models[mk] = {
+                            "benchmark_mean_ic": mv["ic"].get("mean_daily_ic"),
+                            "benchmark_hac_pvalue": mv["ic"].get("hac_pvalue"),
+                            "status": "Research Diagnostic Only — Not Approved",
+                            "is_production_approved": False,
+                        }
+                extensions["phases"]["phase8r3a3"] = {
+                    "title": "Phase 8R.3A.3 Engineered QoQ/YoY Financial & Event Feature Investigation (21d)",
+                    "source_artifact": "data/processed/research/phase8/phase8r3a3_experiment_results.json",
+                    "horizon_sessions": a3.get("horizon_sessions", 21),
+                    "target_col": a3.get("target_col"),
+                    "decision_outcome": "Option C — Short-horizon financial predictive enhancement closed negative; retained for transparency & diagnostics only",
+                    "key_deltas": {
+                        k: {
+                            "delta_mean_ic": v.get("delta_mean_ic"),
+                            "delta_hac_pvalue": v.get("delta_hac_pvalue"),
+                        }
+                        for k, v in bench_deltas.items()
+                        if isinstance(v, dict)
+                    },
+                    "models_count": len(key_models),
+                    "models": key_models,
+                }
+            except Exception as e:
+                logger.warning(f"Could not parse phase8r3a3 results: {e}")
+
+        return extensions
+
     def _ensure_phase8_initialized(self):
-        """Loads and caches Phase 8 experiment results and out-of-sample predictions."""
+        """Loads and caches Phase 8R.2 experiment results, manifest, and out-of-sample predictions."""
         if self._phase8_initialized:
             return
 
-        p_results = DATA_DIR / "research" / "phase8" / "phase8_experiment_results.json"
-        p_r1 = DATA_DIR / "research" / "phase8" / "phase8r1_verification_summary.json"
-        p_dev = DATA_DIR / "research" / "phase8" / "phase8_predictions_development.parquet"
-        p_holdout = DATA_DIR / "research" / "phase8" / "phase8_predictions_final_holdout.parquet"
+        phase8_dir = DATA_DIR / "research" / "phase8"
+        p_results = phase8_dir / "phase8r2_experiment_results.json"
+        p_manifest = phase8_dir / "phase8r2_dataset_manifest.json"
+        p_dev = phase8_dir / "phase8r2_predictions_development.parquet"
+        p_holdout = phase8_dir / "phase8r2_predictions_final_holdout.parquet"
+        self._phase8_artifact_errors = []
+
+        if p_manifest.exists():
+            try:
+                with open(p_manifest, "r", encoding="utf-8") as f:
+                    manifest_data = json.load(f)
+                manifest_ratio_count = len(manifest_data.get("financial_features", []))
+                manifest_data["financial_feature_reconciliation"] = {
+                    "manifest_ratio_features_count": manifest_ratio_count,
+                    "evaluation_model_features_count": len(PHASE8_FINANCIAL_FEATURES),
+                    "difference_feature": "fin_filing_age_days",
+                    "explanation": (
+                        f"phase8r2_dataset_manifest.json intentionally lists {manifest_ratio_count} ratio/valuation "
+                        "columns in 'financial_features' and tracks 'fin_filing_age_days' separately in 'filing_age_summary', "
+                        f"whereas phase8r2_experiment_results.json uses {len(PHASE8_FINANCIAL_FEATURES)} model inputs "
+                        f"({manifest_ratio_count} ratios + fin_filing_age_days)."
+                    ),
+                }
+                self._phase8_dataset_manifest = manifest_data
+            except Exception as e:
+                self._phase8_artifact_errors.append(f"Malformed phase8r2_dataset_manifest.json: {type(e).__name__}")
+                logger.error(f"Failed to load Phase 8R.2 manifest: {e}")
 
         if p_results.exists():
             try:
                 with open(p_results, "r", encoding="utf-8") as f:
                     res = json.load(f)
-                if p_r1.exists():
-                    with open(p_r1, "r", encoding="utf-8") as f:
-                        r1 = json.load(f)
-                    res["economic_friction_results"] = r1
+                # Populate economic_friction_results from Phase 8R.2 holdout economic_sim if missing at top level
+                if "economic_friction_results" not in res:
+                    ho = res.get("holdout_results", {})
+                    econ_summary = {}
+                    for m_key in ("m_market_only", "m_financial_specialist", "m_combined"):
+                        if isinstance(ho.get(m_key), dict) and "economic_sim" in ho[m_key]:
+                            econ_summary[m_key] = ho[m_key]["economic_sim"]
+                    res["economic_friction_results"] = econ_summary
                 self._phase8_research_summary = res
             except Exception as e:
-                logger.error(f"Failed to load Phase 8 JSON results: {e}")
+                self._phase8_artifact_errors.append(f"Malformed phase8r2_experiment_results.json: {type(e).__name__}")
+                logger.error(f"Failed to load Phase 8R.2 JSON results: {e}")
+        else:
+            self._phase8_artifact_errors.append("Missing required phase8r2_experiment_results.json")
 
         dfs = []
         if p_dev.exists():
             try:
                 df_dev = pd.read_parquet(p_dev)
                 df_dev["split"] = "development"
+                df_dev["source_artifact"] = "data/processed/research/phase8/phase8r2_predictions_development.parquet"
                 dfs.append(df_dev)
             except Exception as e:
-                logger.error(f"Failed to load Phase 8 dev predictions: {e}")
+                self._phase8_artifact_errors.append(f"Malformed phase8r2_predictions_development.parquet: {type(e).__name__}")
+                logger.error(f"Failed to load Phase 8R.2 dev predictions: {e}")
+        else:
+            self._phase8_artifact_errors.append("Missing required phase8r2_predictions_development.parquet")
 
         if p_holdout.exists():
             try:
                 df_ho = pd.read_parquet(p_holdout)
                 df_ho["split"] = "holdout"
+                df_ho["source_artifact"] = "data/processed/research/phase8/phase8r2_predictions_final_holdout.parquet"
                 if "fold" not in df_ho.columns:
                     df_ho["fold"] = -1
                 dfs.append(df_ho)
             except Exception as e:
-                logger.error(f"Failed to load Phase 8 holdout predictions: {e}")
+                self._phase8_artifact_errors.append(f"Malformed phase8r2_predictions_final_holdout.parquet: {type(e).__name__}")
+                logger.error(f"Failed to load Phase 8R.2 holdout predictions: {e}")
+        else:
+            self._phase8_artifact_errors.append("Missing required phase8r2_predictions_final_holdout.parquet")
 
         if dfs:
             self._phase8_predictions_df = pd.concat(dfs, ignore_index=True)
@@ -3241,13 +3894,21 @@ class DashboardService:
                         self._phase8_facts_df["acceptance_timestamp"], utc=True
                     )
             except Exception as e:
+                self._phase8_artifact_errors.append(f"Malformed phase8_financial_facts.parquet: {type(e).__name__}")
                 logger.error(f"Failed to load Phase 8 SEC facts: {e}")
 
+        self._phase8_research_extensions = self._load_phase8r3_extensions()
         self._phase8_initialized = True
 
     def _get_sec_facts_summary(self, ticker: str, as_of_date: Optional[str]) -> Dict[str, Any]:
-        """Queries verified SEC XBRL facts count and latest filing metadata prior to decision cutoff."""
+        """
+        Queries verified SEC XBRL facts count and latest filing metadata prior to exchange-calendar UTC cutoff.
+        Applies a conservative midnight-UTC date-only guard so rows lacking an intraday acceptance time
+        (00:00:00Z) are quarantined on their filed_date and enter only at the next trading session.
+        """
         self._ensure_phase8_initialized()
+        cal = self._resolve_decision_calendar(as_of_date) if as_of_date else None
+        cal_meta = self._calendar_meta(cal) if cal else None
         empty = {
             "facts_count": 0,
             "total_historical_facts": 0,
@@ -3256,18 +3917,43 @@ class DashboardService:
             "latest_accession": None,
             "has_facts": False,
             "facts_source": "phase8_financial_facts.parquet",
+            "cutoff_utc_iso": cal["session_close_utc"] if cal else None,
+            "calendar_context": cal_meta,
+            "midnight_utc_quarantined_count": 0,
         }
         if self._phase8_facts_df is None or self._phase8_facts_df.empty:
             return empty
 
-        sub = self._phase8_facts_df[self._phase8_facts_df["ticker"] == ticker]
+        sub = self._phase8_facts_df[self._phase8_facts_df["ticker"] == ticker].copy()
+        if sub.empty:
+            return empty
+
+        acc_ts = pd.to_datetime(sub["acceptance_timestamp"], utc=True, errors="coerce")
+        valid_mask = acc_ts.notna()
+        sub = sub[valid_mask].copy()
+        acc_ts = acc_ts[valid_mask]
         if sub.empty:
             return empty
 
         tot = len(sub)
-        if as_of_date:
-            cutoff_utc = pd.to_datetime(f"{as_of_date} 21:00:00", utc=True)
-            sub_cutoff = sub[sub["acceptance_timestamp"] <= cutoff_utc]
+        if cal is not None:
+            cutoff_utc = cal["session_close_utc_ts"]
+            session_date_str = cal["exchange_session_date"]
+            is_midnight = (acc_ts.dt.hour == 0) & (acc_ts.dt.minute == 0) & (acc_ts.dt.second == 0)
+            if "filed_date" in sub.columns:
+                filed_str = sub["filed_date"].fillna(acc_ts.dt.strftime("%Y-%m-%d")).astype(str).str[:10]
+            else:
+                filed_str = acc_ts.dt.strftime("%Y-%m-%d")
+
+            # Timestamped intraday rows require acceptance <= session_close_utc;
+            # Date-only midnight-UTC rows require filed_date strictly before exchange_session_date.
+            eligible_mask = np.where(
+                is_midnight,
+                filed_str < session_date_str,
+                acc_ts <= cutoff_utc,
+            )
+            quarantined_cnt = int((is_midnight & (filed_str >= session_date_str) & (acc_ts <= cutoff_utc)).sum())
+            sub_cutoff = sub[eligible_mask]
             if sub_cutoff.empty:
                 return {
                     "facts_count": 0,
@@ -3277,9 +3963,13 @@ class DashboardService:
                     "latest_accession": None,
                     "has_facts": False,
                     "facts_source": "phase8_financial_facts.parquet",
+                    "cutoff_utc_iso": cal["session_close_utc"],
+                    "calendar_context": cal_meta,
+                    "midnight_utc_quarantined_count": quarantined_cnt,
                 }
-            latest_acc = sub_cutoff["acceptance_timestamp"].max()
-            latest_match = sub_cutoff[sub_cutoff["acceptance_timestamp"] == latest_acc].iloc[-1]
+            acc_cut = acc_ts[eligible_mask]
+            latest_acc = acc_cut.max()
+            latest_match = sub_cutoff.loc[acc_cut == latest_acc].iloc[-1]
             return {
                 "facts_count": len(sub_cutoff),
                 "total_historical_facts": tot,
@@ -3288,10 +3978,13 @@ class DashboardService:
                 "latest_accession": str(latest_match.get("accession_number", "N/A")),
                 "has_facts": True,
                 "facts_source": "phase8_financial_facts.parquet",
+                "cutoff_utc_iso": cal["session_close_utc"],
+                "calendar_context": cal_meta,
+                "midnight_utc_quarantined_count": quarantined_cnt,
             }
         else:
-            latest_acc = sub["acceptance_timestamp"].max()
-            latest_match = sub[sub["acceptance_timestamp"] == latest_acc].iloc[-1]
+            latest_acc = acc_ts.max()
+            latest_match = sub.loc[acc_ts == latest_acc].iloc[-1]
             return {
                 "facts_count": tot,
                 "total_historical_facts": tot,
@@ -3300,64 +3993,101 @@ class DashboardService:
                 "latest_accession": str(latest_match.get("accession_number", "N/A")),
                 "has_facts": True,
                 "facts_source": "phase8_financial_facts.parquet",
+                "cutoff_utc_iso": None,
+                "calendar_context": None,
+                "midnight_utc_quarantined_count": 0,
             }
 
     def get_phase8_research_summary(self) -> Phase8ModelResearchResponse:
-        """Returns Phase 8 Financial Reports specialist model research evaluation metrics."""
+        """Returns Phase 8R.2 Remediated Financial Reports specialist model evaluation metrics."""
         self._ensure_phase8_initialized()
         if not self._phase8_research_summary:
+            notes = ["Phase 8R.2 experiment results JSON unavailable or malformed."]
+            if self._phase8_artifact_errors:
+                notes.extend(self._phase8_artifact_errors)
             return Phase8ModelResearchResponse(
                 status="unavailable",
-                phase="Phase 8: Financial Reports Specialist Model",
+                phase="Phase 8R.2: Remediated Financial Reports Specialist Model",
                 verdict="Artifacts unavailable",
-                governance_notes=["Phase 8 experiment results JSON not found."],
+                governance_notes=notes,
+                source_artifact="data/processed/research/phase8/phase8r2_experiment_results.json",
+                dataset_manifest=self._phase8_dataset_manifest,
+                research_extensions=self._phase8_research_extensions,
             )
 
         data = self._phase8_research_summary
+        ho = data.get("holdout_results", {})
+        delta_ho = ho.get("incremental_delta", {})
+        spec_ic = ho.get("m_financial_specialist", {}).get("ic_pooled_holdout", {})
+        comb_econ = ho.get("m_combined", {}).get("economic_sim", {})
+        mkt_econ = ho.get("m_market_only", {}).get("economic_sim", {})
+        fin_econ = ho.get("m_financial_specialist", {}).get("economic_sim", {})
+
+        d_ic = float(delta_ho.get("delta_mean_ic", 0.0))
+        d_p = float(delta_ho.get("delta_hac_pvalue", 1.0))
+        sp_ic = float(spec_ic.get("mean_daily_ic", 0.0))
+        sp_p = float(spec_ic.get("hac_pvalue", 1.0))
+        gross_sh_comb = float(comb_econ.get("gross_sharpe", 0.0))
+        net_10_comb = float(comb_econ.get("cost_scenarios", {}).get("10bps", {}).get("net_sharpe", 0.0))
+        net_30_comb = float(comb_econ.get("cost_scenarios", {}).get("30bps", {}).get("net_sharpe", 0.0))
+
         verdict = (
-            "STATISTICALLY NULL INCREMENTAL ALPHA (holdout incremental delta p = 0.3468, specialist p = 0.8893). "
-            "Adding 15 point-in-time SEC XBRL financial features to 15 market features did not yield "
-            "statistically significant out-of-sample forward return improvement. Economic simulation shows "
-            "gross Sharpe ratio (0.666) is fully eliminated by high turnover (118.4% two-way) under realistic "
-            "transaction friction (net Sharpe -1.29 to -5.19). Model is not suitable for live trading or capital allocation."
+            f"STATISTICALLY INSIGNIFICANT INCREMENTAL ALPHA (reused 2022-2023 benchmark delta IC = {d_ic:+.5f}, "
+            f"HAC p = {d_p:.4f}; financial specialist mean IC = {sp_ic:+.5f}, p = {sp_p:.4f}). "
+            f"Adding 17 remediated point-in-time SEC XBRL features (Phase 8R.2) to 15 market features did not yield "
+            f"statistically significant out-of-sample improvement. Combined gross Sharpe ({gross_sh_comb:.3f}) turns "
+            f"negative ({net_10_comb:.2f} to {net_30_comb:.2f}) under 10-30 bps friction. "
+            "Neither Phase 8R.2 nor Phase 8R.3A models are approved for live trading or capital allocation."
         )
+        n_tickers = (self._phase8_dataset_manifest or {}).get("unique_tickers", 305)
+        fin_feats = data.get("financial_features") or PHASE8_FINANCIAL_FEATURES
         governance_notes = [
-            "Strict 5-session purge gaps and point-in-time filing date eligibility enforced throughout.",
+            "Data Source: Phase 8R.2 remediated point-in-time dataset (duration-safe flows, separated LT debt vs liabilities, dynamic PIT filing age).",
+            "Manifest vs Evaluation Contract (16+1): phase8r2_dataset_manifest.json lists 16 financial ratio columns in 'financial_features' and tracks 'fin_filing_age_days' under 'filing_age_summary'; phase8r2_experiment_results.json passes all 17 inputs (16 ratios + fin_filing_age_days).",
+            "2022-2023 evaluation split is explicitly a reused historical benchmark, not a fresh untouched final holdout.",
+            "Strict 5-session purge gaps and America/New_York EST/EDT + early-close filing eligibility enforced throughout.",
             "Zero-budget constraint maintained: all facts retrieved from public SEC EDGAR XBRL archives.",
-            "No live runtime estimator (.joblib/.pkl) persisted; historical walk-forward and holdout predictions preserved.",
-            "Target definition: 5-session sector-neutral forward excess return (target_sec_excess).",
+            "No live runtime estimators (.joblib/.pkl) approved for production; historical predictions served strictly as archive lookups.",
+            f"Mkt/Fin/Comb gross Sharpes in benchmark: {mkt_econ.get('gross_sharpe', 0.0):.3f} / {fin_econ.get('gross_sharpe', 0.0):.3f} / {gross_sh_comb:.3f} (all negative net of 10-30 bps friction).",
         ]
 
         return Phase8ModelResearchResponse(
             status="available",
-            phase="Phase 8: Financial Reports Specialist Model",
+            phase="Phase 8R.2: Remediated Financial Reports Specialist Model",
             created_at_utc=data.get("created_at_utc"),
-            cohort_size=305,
+            cohort_size=int(n_tickers),
             models=["m_market_only", "m_financial_specialist", "m_combined"],
             target_definition=(
                 "5-session forward sector-neutral excess return (target_sec_excess): "
                 "decision at session T close, entry at session T+1 open, exit at session T+5 close"
             ),
             market_features=PHASE8_MARKET_FEATURES,
-            financial_features=PHASE8_FINANCIAL_FEATURES,
+            financial_features=fin_feats,
             development_results=data.get("development_results", {}),
             development_incremental_delta=data.get("development_incremental_delta", {}),
-            holdout_results=data.get("holdout_results", {}),
+            holdout_results=ho,
             economic_friction_results=data.get("economic_friction_results", {}),
             verdict=verdict,
             governance_notes=governance_notes,
+            source_artifact="data/processed/research/phase8/phase8r2_experiment_results.json",
+            dataset_manifest=self._phase8_dataset_manifest,
+            research_extensions=self._phase8_research_extensions,
         )
 
     def _get_company_phase8_pit_features(self, ticker: str, date: str) -> Optional[Dict[str, Any]]:
-        """Extracts point-in-time financial features for a ticker and date from Phase 8 dataset."""
+        """Extracts point-in-time financial features for a ticker and date from Phase 8R.2 dataset."""
         p_pit = DATA_DIR / "research" / "phase8" / "phase8_point_in_time_dataset.parquet"
         if not p_pit.exists():
             return None
         try:
+            feature_cols = (
+                (self._phase8_research_summary or {}).get("financial_features")
+                or PHASE8_FINANCIAL_FEATURES
+            )
             if self._phase8_pit_df is None:
                 cols = list(dict.fromkeys(
                     ["ticker", "trading_date", "fin_has_filing", "fin_filing_age_days", "fin_is_stale_180"]
-                    + PHASE8_FINANCIAL_FEATURES
+                    + feature_cols
                 ))
                 self._phase8_pit_df = pd.read_parquet(p_pit, columns=cols)
             match = self._phase8_pit_df[
@@ -3368,9 +4098,10 @@ class DashboardService:
                 return None
             row = match.iloc[0]
             feats = {}
-            for col in PHASE8_FINANCIAL_FEATURES:
-                val = row[col]
-                feats[col] = round(float(val), 6) if pd.notna(val) else None
+            for col in feature_cols:
+                if col in row.index:
+                    val = row[col]
+                    feats[col] = round(float(val), 6) if pd.notna(val) else None
             feats["fin_has_filing"] = bool(row["fin_has_filing"]) if pd.notna(row["fin_has_filing"]) else False
             feats["fin_filing_age_days"] = float(row["fin_filing_age_days"]) if pd.notna(row["fin_filing_age_days"]) else None
             feats["fin_is_stale_180"] = bool(row["fin_is_stale_180"]) if pd.notna(row["fin_is_stale_180"]) else False
@@ -3388,7 +4119,7 @@ class DashboardService:
         offset: int = 0,
     ) -> Optional[CompanyPhase8PredictionsResponse]:
         """
-        Returns verified out-of-sample Phase 8 predictions for a single company across
+        Returns verified out-of-sample Phase 8R.2 predictions for a single company across
         m_market_only, m_financial_specialist, and m_combined models.
         """
         self._ensure_phase8_initialized()
@@ -3402,6 +4133,11 @@ class DashboardService:
             if model_id not in valid_models:
                 raise ValueError(f"Model identifier '{model_id}' is invalid. Valid models: {sorted(list(valid_models))}")
 
+        fin_feature_names = list(
+            (self._phase8_research_summary or {}).get("financial_features")
+            or PHASE8_FINANCIAL_FEATURES
+        )
+
         if self._phase8_predictions_df is None or self._phase8_predictions_df.empty:
             return CompanyPhase8PredictionsResponse(
                 status="unavailable",
@@ -3411,13 +4147,14 @@ class DashboardService:
                 sector="UNKNOWN",
                 total_records=0,
                 returned_records=0,
-                disclaimer="Phase 8 prediction archive is not available on disk.",
-                limitations=["Parquet predictions archive missing."],
+                financial_feature_names=fin_feature_names,
+                disclaimer="Phase 8R.2 prediction archive is not available on disk.",
+                limitations=self._phase8_artifact_errors or ["Phase 8R.2 Parquet predictions archive missing."],
             )
 
         # Filter for ticker
-        sub = self._phase8_predictions_df[self._phase8_predictions_df["ticker"] == tk_clean].copy()
-        if sub.empty:
+        sub_all = self._phase8_predictions_df[self._phase8_predictions_df["ticker"] == tk_clean].copy()
+        if sub_all.empty:
             cap = self.get_company_capability(tk_clean)
             co_name = cap.identity.company_name if cap else tk_clean
             co_id = cap.identity.company_id if cap else "UNKNOWN"
@@ -3430,11 +4167,15 @@ class DashboardService:
                 sector=sec,
                 total_records=0,
                 returned_records=0,
+                financial_feature_names=fin_feature_names,
                 predictions=[],
-                limitations=[f"No Phase 8 research predictions found for {tk_clean} in the 2020-2023 evaluation panel."],
+                limitations=[f"No Phase 8R.2 research predictions found for {tk_clean} in the 2020-2023 evaluation panel."],
             )
 
-        sub = sub.sort_values("trading_date")
+        sub_all = sub_all.sort_values("trading_date")
+        all_ticker_dates = sorted(sub_all["trading_date"].astype(str).unique().tolist())
+        all_sources = sorted(sub_all["source_artifact"].dropna().astype(str).unique().tolist()) if "source_artifact" in sub_all.columns else []
+
         c_name = tk_clean
         cap = self.get_company_capability(tk_clean)
         if cap:
@@ -3442,14 +4183,15 @@ class DashboardService:
         elif tk_clean in COMPANY_CATALOG:
             c_name = COMPANY_CATALOG[tk_clean]["company_name"]
 
-        c_id = str(sub["company_id"].iloc[0])
-        sec = str(sub["sector"].iloc[0]) if "sector" in sub.columns else "UNKNOWN"
-        earliest_d = str(sub["trading_date"].min())
-        latest_d = str(sub["trading_date"].max())
+        c_id = str(sub_all["company_id"].iloc[0])
+        sec = str(sub_all["sector"].iloc[0]) if "sector" in sub_all.columns else "UNKNOWN"
+        earliest_d = all_ticker_dates[0]
+        latest_d = all_ticker_dates[-1]
 
+        sub = sub_all
         pit_features = None
         if as_of_date:
-            sub = sub[sub["trading_date"] == as_of_date]
+            sub = sub_all[sub_all["trading_date"] == as_of_date]
             pit_features = self._get_company_phase8_pit_features(tk_clean, as_of_date)
 
         total_records = len(sub)
@@ -3470,11 +4212,19 @@ class DashboardService:
                 )
             )
 
+        delta_ho = (self._phase8_research_summary or {}).get("holdout_results", {}).get("incremental_delta", {})
+        delta_ic_val = delta_ho.get("delta_mean_ic")
+        delta_p_val = delta_ho.get("delta_hac_pvalue")
+        stat_str = (
+            f"reused benchmark delta IC = {delta_ic_val:+.5f}, HAC p = {delta_p_val:.4f}"
+            if delta_ic_val is not None and delta_p_val is not None
+            else "statistically insignificant incremental delta"
+        )
         limitations = [
-            "Historical research archive (2020–2023) across 290 verified companies.",
-            "Statistically zero incremental predictive power demonstrated over market baseline (holdout delta p = 0.3468).",
+            f"Phase 8R.2 remediated research archive ({earliest_d} to {latest_d}) using 17 corrected SEC XBRL features.",
+            f"Statistically insignificant incremental predictive power over market baseline ({stat_str}).",
             "Target is 5-session forward sector-neutral excess return (target_sec_excess).",
-            "Turnover friction wipes out gross returns in realistic trading simulations.",
+            "2022-2023 split is a reused historical benchmark; net returns turn negative after 10-30 bps friction.",
         ]
 
         return CompanyPhase8PredictionsResponse(
@@ -3485,6 +4235,10 @@ class DashboardService:
             sector=sec,
             total_records=total_records,
             returned_records=len(records),
+            available_models=["m_market_only", "m_financial_specialist", "m_combined"],
+            financial_feature_names=fin_feature_names,
+            available_dates=all_ticker_dates,
+            source_artifacts=all_sources,
             earliest_date=earliest_d,
             latest_date=latest_d,
             point_in_time_features=pit_features,

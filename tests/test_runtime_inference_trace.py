@@ -175,14 +175,14 @@ def test_phase8_specialist_historical_archive_lookup():
     data = res.json()
     assert data["status"] == "available"
     assert data["inference_type"] == "archived_historical_prediction"
-    assert "Phase 8" in data["model_id"]
-    assert len(data["features_used"]) == 15  # 15 XBRL financial features
+    assert "Phase 8R.2" in data["model_id"]
+    assert len(data["features_used"]) == 17  # 17 Phase 8R.2 XBRL financial features
 
-    # Check that Stage 5 resolved Phase 8 archive
+    # Check that Stage 5 resolved Phase 8R.2 archive
     s5 = data["pipeline_stages"][4]
     assert s5["order"] == 5
     assert s5["status"] == "completed"
-    assert "phase8_financial_predictions.parquet" in s5["metadata"]["archive_source"]
+    assert "phase8r2_predictions_final_holdout.parquet" in s5["metadata"]["archive_source"]
 
     # Check Stage 7 indicates archived record
     s7 = data["pipeline_stages"][6]
@@ -200,7 +200,7 @@ def test_phase8_combined_model_archive_lookup():
     data = res.json()
     assert data["status"] == "available"
     assert data["inference_type"] == "archived_historical_prediction"
-    assert len(data["features_used"]) == 30  # 15 market + 15 financial features
+    assert len(data["features_used"]) == 32  # 15 market + 17 financial features
 
 
 def test_phase8_model_without_date_returns_unavailable():
@@ -416,14 +416,14 @@ def test_financial_specialist_trace_exposes_sec_facts_and_pit_status():
     assert s3["metadata"]["filing_age_days"] is not None
     assert s3["metadata"]["is_stale_180"] is False
 
-    # Stage 4: 15 Fundamental Financial Features
+    # Stage 4: 17 Fundamental Financial Features
     s4 = data["pipeline_stages"][3]
     assert "SEC Financial Reports Feature Engineering" in s4["stage_name"]
     assert s4["status"] == "completed"
-    assert s4["metadata"]["required_feature_count"] == 15
+    assert s4["metadata"]["required_feature_count"] == 17
     assert s4["metadata"]["technical_features_count"] == 0
-    assert s4["metadata"]["financial_features_count"] == 15
-    assert len(s4["metadata"]["financial_features"]) == 15
+    assert s4["metadata"]["financial_features_count"] == 17
+    assert len(s4["metadata"]["financial_features"]) == 17
     assert s4["metadata"]["missing_feature_count"] == 0
 
     # Stage 7: Truthful archive lookup (never labeled live inference)
@@ -457,12 +457,12 @@ def test_combined_model_trace_exposes_both_market_and_financial_inputs():
     assert "Multi-Modal Eligibility" in s3["stage_name"]
     assert s3["metadata"]["zero_lookahead_verified"] is True
 
-    # Stage 4: 30 Combined Features (15 market + 15 financial)
+    # Stage 4: 32 Combined Features (15 market + 17 financial)
     s4 = data["pipeline_stages"][3]
     assert "Combined Multi-Modal Feature Engineering" in s4["stage_name"]
-    assert s4["metadata"]["required_feature_count"] == 30
+    assert s4["metadata"]["required_feature_count"] == 32
     assert s4["metadata"]["technical_features_count"] == 15
-    assert s4["metadata"]["financial_features_count"] == 15
+    assert s4["metadata"]["financial_features_count"] == 17
 
     # Stage 7: Archive Lookup
     s7 = data["pipeline_stages"][6]

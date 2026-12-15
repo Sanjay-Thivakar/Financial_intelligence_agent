@@ -24,18 +24,20 @@ client = TestClient(app)
 
 
 def test_phase8_research_summary_endpoint():
-    """Verifies that /api/models/research/phase8 returns complete structured research artifacts."""
+    """Verifies that /api/models/research/phase8 returns complete Phase 8R.2 structured research artifacts."""
     resp = client.get("/api/models/research/phase8")
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     data = resp.json()
 
     assert data["status"] == "available"
-    assert data["phase"] == "Phase 8: Financial Reports Specialist Model"
+    assert data["phase"] == "Phase 8R.2: Remediated Financial Reports Specialist Model"
     assert data["cohort_size"] == 305
     assert data["models"] == ["m_market_only", "m_financial_specialist", "m_combined"]
     assert "target_sec_excess" in data["target_definition"]
     assert len(data["market_features"]) == 15
-    assert len(data["financial_features"]) == 15
+    assert len(data["financial_features"]) == 17
+    assert "fin_liabilities_to_assets" in data["financial_features"]
+    assert "fin_liabilities_to_equity" in data["financial_features"]
 
     # Development results
     assert "development_results" in data
@@ -48,24 +50,24 @@ def test_phase8_research_summary_endpoint():
     assert delta_dev["n_dates"] == 486
     assert delta_dev["delta_mean_ic"] < 0  # Market baseline was stronger in dev
 
-    # Holdout results (2022-2023)
+    # Reused Benchmark results (2022-2023)
     assert "holdout_results" in data
     ho = data["holdout_results"]
     assert "incremental_delta" in ho
     delta_ho = ho["incremental_delta"]
     assert delta_ho["n_dates"] == 490
-    assert abs(delta_ho["delta_mean_ic"] - (-0.00429)) < 1e-4
-    assert delta_ho["delta_hac_pvalue"] > 0.30  # p = 0.347 (two-sided) / 0.8893 (directional)
-    assert "STATISTICALLY NULL INCREMENTAL ALPHA" in data["verdict"]
+    assert abs(delta_ho["delta_mean_ic"] - (-0.005191)) < 1e-4
+    assert delta_ho["delta_hac_pvalue"] > 0.20  # p = 0.2105 (two-sided)
+    assert "STATISTICALLY INSIGNIFICANT INCREMENTAL ALPHA" in data["verdict"]
 
     # Economic friction simulation results
     assert "economic_friction_results" in data
     econ = data["economic_friction_results"]
     assert "m_combined" in econ
     comb_econ = econ["m_combined"]
-    assert comb_econ["gross_sharpe"] > 0.6  # Gross Sharpe ~0.666
+    assert comb_econ["gross_sharpe"] > 0.7  # Gross Sharpe ~0.723 in 8R.2
     # Net Sharpes under 10, 20, 30 bps friction are strictly negative
-    std_costs = comb_econ["standardized_cost_scenarios"]
+    std_costs = comb_econ["cost_scenarios"]
     assert std_costs["10bps"]["net_sharpe"] < 0
     assert std_costs["20bps"]["net_sharpe"] < -3.0
     assert std_costs["30bps"]["net_sharpe"] < -5.0
@@ -174,7 +176,7 @@ def test_models_predict_endpoint_market_only_backward_compatibility():
 
 
 def test_models_predict_endpoint_financial_specialist_with_date():
-    """Verifies that m_financial_specialist returns genuine historical out-of-sample prediction."""
+    """Verifies that m_financial_specialist returns genuine Phase 8R.2 historical out-of-sample prediction."""
     resp = client.post(
         "/api/models/predict",
         json={"ticker": "AAPL", "as_of_date": "2022-01-10", "model_id": "m_financial_specialist"},
@@ -184,15 +186,15 @@ def test_models_predict_endpoint_financial_specialist_with_date():
 
     assert data["status"] == "available"
     assert data["ticker"] == "AAPL"
-    assert "Phase 8 m_financial_specialist" in data["model_id"]
-    assert len(data["features_used"]) == 15
-    assert data["predicted_forward_return"] == 0.001597
-    assert data["predicted_forward_return_pct"] == "+0.16%"
+    assert "Phase 8R.2 m_financial_specialist" in data["model_id"]
+    assert len(data["features_used"]) == 17
+    assert data["predicted_forward_return"] == -0.000371
+    assert data["predicted_forward_return_pct"] == "-0.04%"
     assert "RESEARCH FORECAST ONLY" in data["limitations"][0]
 
 
 def test_models_predict_endpoint_combined_model_with_date():
-    """Verifies that m_combined returns genuine historical out-of-sample prediction with 30 features."""
+    """Verifies that m_combined returns genuine Phase 8R.2 historical out-of-sample prediction with 32 features."""
     resp = client.post(
         "/api/models/predict",
         json={"ticker": "AAPL", "as_of_date": "2022-01-10", "model_id": "m_combined"},
@@ -202,10 +204,10 @@ def test_models_predict_endpoint_combined_model_with_date():
 
     assert data["status"] == "available"
     assert data["ticker"] == "AAPL"
-    assert "Phase 8 m_combined" in data["model_id"]
-    assert len(data["features_used"]) == 30
-    assert data["predicted_forward_return"] == 0.002054
-    assert data["predicted_forward_return_pct"] == "+0.21%"
+    assert "Phase 8R.2 m_combined" in data["model_id"]
+    assert len(data["features_used"]) == 32
+    assert data["predicted_forward_return"] == -0.000052
+    assert data["predicted_forward_return_pct"] == "-0.01%"
 
 
 def test_models_predict_endpoint_phase8_no_date_honest_unavailability():
@@ -236,7 +238,7 @@ def test_models_predict_endpoint_phase8_invalid_date():
     data = resp.json()
 
     assert data["status"] == "unavailable"
-    assert "No Phase 8 research prediction found" in data["message"]
+    assert "No Phase 8R.2 research prediction found" in data["message"]
     assert data["predicted_forward_return"] is None
 
 

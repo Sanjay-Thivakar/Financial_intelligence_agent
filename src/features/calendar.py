@@ -17,7 +17,7 @@ HISTORICAL COVERAGE NOTICE:
 """
 
 from datetime import datetime, time, timedelta
-from typing import Set, Optional
+from typing import Any, Dict, Set, Optional
 from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
@@ -168,3 +168,76 @@ class MarketCalendar:
         """
         next_session = cls.get_next_trading_session(trading_date)
         return cls.get_session_open_cutoff_utc(next_session, buffer_minutes=buffer_minutes)
+
+    @classmethod
+    def get_previous_trading_session(cls, date_str: str) -> str:
+        """
+        Resolves backwards to the requested date if it is a trading session,
+        or the most recent prior active US trading session (skipping weekends and exchange holidays).
+        Never advances forward to prevent future-session leakage.
+        """
+        curr = pd.Timestamp(datetime.strptime(str(date_str).strip()[:10], "%Y-%m-%d"))
+        for _ in range(30):
+            cand = curr.strftime("%Y-%m-%d")
+            if cls.is_trading_session(cand):
+                return cand
+            curr -= timedelta(days=1)
+        raise ValueError(f"Could not resolve previous trading session within 30 days of {date_str}")
+
+    @classmethod
+    def resolve_session_cutoff(cls, calendar_date: str) -> Dict[str, Any]:
+        """
+        Resolves a calendar date (YYYY-MM-DD) into explicit US exchange calendar semantics
+        using IANA America/New_York timezone rules (EST/EDT DST transitions, weekends, holidays,
+        and 13:00 ET early-close sessions).
+
+        Distinguishes:
+        - requested_calendar_date: input calendar date
+        - exchange_session_date: active session date (or most recent prior session if non-trading)
+        - session_close_utc: exact UTC market close timestamp for exchange_session_date
+        - data_availability_note: explicit reminder that daily EOD bars settle post-close
+        """
+        dt_req = datetime.strptime(str(calendar_date).strip()[:10], "%Y-%m-%d")
+        req_str = dt_req.strftime("%Y-%m-%d")
+        is_weekend = dt_req.weekday() >= 5
+        is_holiday = req_str in US_MARKET_HOLIDAYS
+        is_trading = cls.is_trading_session(req_str)
+        session_date = req_str if is_trading else cls.get_previous_trading_session(req_str)
+        is_early = cls.is_early_close(session_date)
+
+        close_time = EARLY_MARKET_CLOSE_TIME if is_early else REGULAR_MARKET_CLOSE_TIME
+        dt_session = datetime.strptime(session_date, "%Y-%m-%d")
+        dt_eastern = datetime(
+            dt_session.year,
+            dt_session.month,
+            dt_session.day,
+            close_time.hour,
+            close_time.minute,
+            close_time.second,
+            tzinfo=EASTERN_TZ,
+        )
+        dt_utc = dt_eastern.astimezone(ZoneInfo("UTC"))
+        dst_delta = dt_eastern.dst()
+        dst_active = bool(dst_delta is not None and dst_delta.total_seconds() != 0)
+        et_abbr = "EDT" if dst_active else "EST"
+
+        return {
+            "requested_calendar_date": req_str,
+            "exchange_session_date": session_date,
+            "is_trading_session": is_trading,
+            "is_weekend": is_weekend,
+            "is_market_holiday": is_holiday,
+            "is_early_close": is_early,
+            "timezone": "America/New_York",
+            "tz_abbreviation": et_abbr,
+            "dst_active": dst_active,
+            "session_close_et": close_time.strftime("%H:%M:%S") + f" {et_abbr}",
+            "session_close_utc": dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "session_close_utc_ts": pd.Timestamp(dt_utc),
+            "market_bar_availability_status": "settled_historical_eod_post_close",
+            "data_availability_note": (
+                f"SEC filings eligible if accepted <= {dt_utc.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+                f"({close_time.strftime('%H:%M')} {et_abbr}). "
+                "Daily EOD market bars settle only after exchange close (no live intraday feed)."
+            ),
+        }

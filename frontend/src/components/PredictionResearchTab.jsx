@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert,
   Play,
@@ -8,6 +8,15 @@ import {
   Layers,
   Database,
 } from 'lucide-react';
+import {
+  resolveValidDecisionDate,
+  computeEffectiveDecisionDate,
+  describeDecisionFunnelAlignment,
+  extractRuntimeTraceSummary,
+  shouldSkipPhase8Fetch,
+} from '../researchHelpers';
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export default function PredictionResearchTab({
   selectedTicker,
@@ -21,9 +30,22 @@ export default function PredictionResearchTab({
   const [decision, setDecision] = useState(null);
   const [loadingRuntime, setLoadingRuntime] = useState(false);
   const [runtimeError, setRuntimeError] = useState('');
-  const [asOfDate, setAsOfDate] = useState('');
+  const [userDateState, setUserDateState] = useState({
+    ticker: '',
+    date: '',
+    hasEdited: false,
+  });
+  const [dateState, setDateState] = useState({
+    ticker: '',
+    availableDates: [],
+    earliestDate: null,
+    latestDate: null,
+    defaultDate: '',
+    resolutionNote: '',
+    ready: false,
+  });
 
-  // Phase 8 Comparative Research Predictions State
+  // Phase 8R.2 Comparative Research Predictions State
   const [phase8Data, setPhase8Data] = useState(null);
   const [loadingPhase8, setLoadingPhase8] = useState(false);
   const [phase8Error, setPhase8Error] = useState('');
@@ -38,162 +60,289 @@ export default function PredictionResearchTab({
   // Research summary state (Phase 5H portfolio research)
   const [portfolioResearch, setPortfolioResearch] = useState(null);
 
+  const marketLatestDate =
+    marketData && marketData.series && marketData.series.length > 0
+      ? marketData.series[marketData.series.length - 1].trading_date
+      : '';
+
+  const effectiveDateObj = computeEffectiveDecisionDate({
+    userDateState,
+    dateState,
+    selectedTicker,
+    marketLatestDate,
+  });
+  const effectiveDate = effectiveDateObj.date;
+  const dateIsReady = effectiveDateObj.isReady;
+
   // Load Phase 5H portfolio simulation research summary
   useEffect(() => {
+    let isCurrent = true;
     fetch('/api/models/portfolio/research')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && data.strategy_results) setPortfolioResearch(data);
+        if (isCurrent && data && data.strategy_results) setPortfolioResearch(data);
       })
       .catch((err) => console.error('Error fetching portfolio research:', err));
+    return () => {
+      isCurrent = false;
+    };
   }, []);
 
-  // Reset asOfDate when selectedTicker changes to guarantee clean date alignment
-  useEffect(() => {
-    setAsOfDate('');
-  }, [selectedTicker]);
-
-  // Sync date from market series if asOfDate is empty
-  useEffect(() => {
-    if (marketData && marketData.series && marketData.series.length > 0 && !asOfDate) {
-      const latest = marketData.series[marketData.series.length - 1].trading_date;
-      setAsOfDate(latest);
-    }
-  }, [marketData, asOfDate]);
-
-  // Fetch runtime inference whenever selectedTicker, asOfDate, or runtimeModelId changes
+  // Derive valid default decision date from actual Phase 8R.2 dataset bounds when ticker changes
   useEffect(() => {
     if (!selectedTicker) return;
     let isCurrent = true;
-    setLoadingRuntime(true);
-    setRuntimeError('');
-    setPrediction(null);
-    setDecision(null);
+    const controller = new AbortController();
 
-    const runInference = async () => {
+    const initializeTickerDates = async () => {
+      setLoadingPhase8(true);
+      setPhase8Error('');
+      try {
+        const res = await fetch(
+          `/api/research/companies/${selectedTicker}/phase8_predictions?limit=100`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load Phase 8R.2 date index`);
+        const data = await res.json();
+        if (!isCurrent) return;
+
+        const availableDates = Array.isArray(data.available_dates) ? data.available_dates : [];
+        const resolved = resolveValidDecisionDate({
+          requestedDate: '',
+          availableDates,
+          latestDate: data.latest_date || '',
+          marketLatestDate,
+        });
+
+        let note = '';
+        if (resolved.isEmptyDataset && resolved.date) {
+          note = `No Phase 8R.2 archive rows for ${selectedTicker}; defaulted to latest market session ${resolved.date}.`;
+        } else if (resolved.isEmptyDataset) {
+          note = `No Phase 8R.2 or market observations available for ${selectedTicker}.`;
+        } else {
+          note = `Defaulted to latest verified Phase 8R.2 observation date (${resolved.date}).`;
+        }
+
+        setDateState({
+          ticker: selectedTicker,
+          availableDates,
+          earliestDate: data.earliest_date || null,
+          latestDate: data.latest_date || null,
+          defaultDate: resolved.date,
+          resolutionNote: note,
+          ready: true,
+        });
+
+        // Immediately hydrate initial Phase 8 panel with the resolved valid date diagnostics
+        if (resolved.date && availableDates.includes(resolved.date)) {
+          const detailRes = await fetch(
+            `/api/research/companies/${selectedTicker}/phase8_predictions?limit=100&as_of_date=${resolved.date}`,
+            { signal: controller.signal }
+          );
+          if (detailRes.ok && isCurrent) {
+            const detailData = await detailRes.json();
+            if (isCurrent) setPhase8Data({ ...detailData, _loadedAsOfDate: resolved.date });
+          } else if (isCurrent) {
+            setPhase8Data({ ...data, _loadedAsOfDate: '' });
+          }
+        } else {
+          setPhase8Data({ ...data, _loadedAsOfDate: '' });
+        }
+      } catch (err) {
+        if (err.name === 'AbortError' || !isCurrent) return;
+        console.error('Error initializing Phase 8 dates:', err);
+        setPhase8Error(err.message);
+        setPhase8Data(null);
+        const fallback = resolveValidDecisionDate({
+          requestedDate: '',
+          availableDates: [],
+          latestDate: '',
+          marketLatestDate,
+        });
+        setDateState({
+          ticker: selectedTicker,
+          availableDates: [],
+          earliestDate: null,
+          latestDate: null,
+          defaultDate: fallback.date,
+          resolutionNote: fallback.date ? `Phase 8 lookup error; using market date ${fallback.date}.` : '',
+          ready: true,
+        });
+      } finally {
+        if (isCurrent) setLoadingPhase8(false);
+      }
+    };
+
+    initializeTickerDates();
+    return () => {
+      isCurrent = false;
+      controller.abort();
+    };
+  }, [selectedTicker]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Shared helper to execute runtime prediction + decision call safely
+  const executeRuntimeRequests = useCallback(
+    async (targetTicker, targetDate, targetModel, signal) => {
+      const cleanedDate = targetDate && ISO_DATE_RE.test(targetDate.trim()) ? targetDate.trim() : undefined;
+      let predData = null;
+      let decData = null;
+      let errMessage = '';
+
       try {
         const predRes = await fetch('/api/models/predict', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
-            ticker: selectedTicker,
-            as_of_date: asOfDate ? asOfDate.trim() : undefined,
-            model_id: runtimeModelId,
+            ticker: targetTicker,
+            as_of_date: cleanedDate,
+            model_id: targetModel,
           }),
         });
-        const predData = await predRes.json();
-        if (isCurrent) {
-          setPrediction(predData);
-          if (predData.status === 'failed') {
-            setRuntimeError(predData.message || 'Pipeline execution failed at one or more layers.');
-          }
+        predData = await predRes.json();
+        if (!predRes.ok && predData.detail) {
+          errMessage = typeof predData.detail === 'string' ? predData.detail : JSON.stringify(predData.detail);
+        } else if (predData.status === 'failed') {
+          errMessage = predData.message || 'Pipeline execution failed at one or more layers.';
         }
       } catch (err) {
-        if (isCurrent) {
-          console.error('Error fetching prediction:', err);
-          setPrediction(null);
-          setRuntimeError(`Runtime inference endpoint connection failed: ${err.message || 'Unknown error'}`);
-        }
+        if (err.name === 'AbortError') return { aborted: true };
+        console.error('Error executing runtime inference:', err);
+        errMessage = `Runtime inference endpoint connection failed: ${err.message || 'Unknown error'}`;
       }
 
       try {
         const decRes = await fetch('/api/models/decision', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
-            ticker: selectedTicker,
-            as_of_date: asOfDate ? asOfDate.trim() : undefined,
+            ticker: targetTicker,
+            as_of_date: cleanedDate,
           }),
         });
         if (decRes.ok) {
-          const decData = await decRes.json();
-          if (isCurrent) setDecision(decData);
+          decData = await decRes.json();
         }
       } catch (decErr) {
+        if (decErr.name === 'AbortError') return { aborted: true };
         console.warn('Decision endpoint omitted or failed:', decErr);
+      }
+
+      return { aborted: false, predData, decData, errMessage };
+    },
+    []
+  );
+
+  // Fetch runtime inference whenever resolved ticker date or runtimeModelId changes
+  useEffect(() => {
+    if (!selectedTicker || !dateIsReady) return;
+    if (effectiveDate && !ISO_DATE_RE.test(effectiveDate.trim())) return;
+    // Wait briefly if empty-Phase-8 ticker still awaits initial marketLatestDate unless user manually cleared
+    if (dateState.availableDates.length === 0 && !effectiveDate && !userDateState.hasEdited && !marketLatestDate) {
+      return;
+    }
+
+    let isCurrent = true;
+    const controller = new AbortController();
+
+    const runAuto = async () => {
+      setLoadingRuntime(true);
+      setRuntimeError('');
+      const result = await executeRuntimeRequests(
+        selectedTicker,
+        effectiveDate,
+        runtimeModelId,
+        controller.signal
+      );
+      if (!isCurrent || result.aborted) return;
+      setPrediction(result.predData);
+      setDecision(result.decData);
+      setRuntimeError(result.errMessage || '');
+      setLoadingRuntime(false);
+    };
+
+    runAuto();
+    return () => {
+      isCurrent = false;
+      controller.abort();
+    };
+  }, [selectedTicker, effectiveDate, runtimeModelId, dateIsReady, dateState.availableDates.length, userDateState.hasEdited, marketLatestDate, executeRuntimeRequests]);
+
+  // Refresh Phase 8 comparative predictions & PIT diagnostics whenever user edits valid effectiveDate
+  useEffect(() => {
+    if (!selectedTicker || !dateIsReady) return;
+    const trimmed = effectiveDate ? effectiveDate.trim() : '';
+    if (trimmed && !ISO_DATE_RE.test(trimmed)) return;
+    // Skip redundant duplicate fetch only when cached phase8Data matches both ticker and exact asOfDate
+    if (shouldSkipPhase8Fetch({ phase8Data, selectedTicker, asOfDate: trimmed })) {
+      return;
+    }
+
+    let isCurrent = true;
+    const controller = new AbortController();
+
+    const loadPhase8ForDate = async () => {
+      setLoadingPhase8(true);
+      setPhase8Error('');
+      let url = `/api/research/companies/${selectedTicker}/phase8_predictions?limit=100`;
+      if (trimmed) {
+        url += `&as_of_date=${trimmed}`;
+      }
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch Phase 8R.2 predictions`);
+        const data = await res.json();
+        if (isCurrent) setPhase8Data({ ...data, _loadedAsOfDate: trimmed });
+      } catch (err) {
+        if (err.name === 'AbortError' || !isCurrent) return;
+        console.error('Error loading Phase 8 predictions:', err);
+        setPhase8Error(err.message);
+        setPhase8Data(null);
       } finally {
-        if (isCurrent) setLoadingRuntime(false);
+        if (isCurrent) setLoadingPhase8(false);
       }
     };
 
-    runInference();
-
+    loadPhase8ForDate();
     return () => {
       isCurrent = false;
+      controller.abort();
     };
-  }, [selectedTicker, asOfDate, runtimeModelId]);
-
-  // Fetch Phase 8 Comparative Predictions
-  useEffect(() => {
-    if (!selectedTicker) return;
-    let isCurrent = true;
-    setLoadingPhase8(true);
-    setPhase8Error('');
-
-    let url = `/api/research/companies/${selectedTicker}/phase8_predictions?limit=100`;
-    if (asOfDate) {
-      url += `&as_of_date=${asOfDate}`;
-    }
-
-    fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch Phase 8 predictions`);
-        return res.json();
-      })
-      .then((data) => {
-        if (isCurrent) setPhase8Data(data);
-      })
-      .catch((err) => {
-        if (isCurrent) {
-          console.error('Error loading Phase 8 predictions:', err);
-          setPhase8Error(err.message);
-          setPhase8Data(null);
-        }
-      })
-      .finally(() => {
-        if (isCurrent) setLoadingPhase8(false);
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [selectedTicker, asOfDate]);
+  }, [selectedTicker, effectiveDate, dateIsReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fetch Phase 5K Archived Predictions whenever selectedTicker, selectedModel, or selectedFold changes
   useEffect(() => {
     if (!selectedTicker) return;
     let isCurrent = true;
-    setLoadingArchived(true);
-    setArchivedError('');
+    const controller = new AbortController();
 
-    let url = `/api/research/companies/${selectedTicker}/predictions?model_id=${selectedModel}&limit=200`;
-    if (selectedFold !== 'all') {
-      url += `&fold=${selectedFold}`;
-    }
-
-    fetch(url)
-      .then((res) => {
+    const loadArchived = async () => {
+      setLoadingArchived(true);
+      setArchivedError('');
+      let url = `/api/research/companies/${selectedTicker}/predictions?model_id=${selectedModel}&limit=200`;
+      if (selectedFold !== 'all') {
+        url += `&fold=${selectedFold}`;
+      }
+      try {
+        const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch archived predictions`);
-        return res.json();
-      })
-      .then((data) => {
-        if (isCurrent) {
-          setArchivedData(data);
-        }
-      })
-      .catch((err) => {
-        if (isCurrent) {
-          console.error('Error loading archived predictions:', err);
-          setArchivedError(err.message);
-          setArchivedData(null);
-        }
-      })
-      .finally(() => {
+        const data = await res.json();
+        if (isCurrent) setArchivedData(data);
+      } catch (err) {
+        if (err.name === 'AbortError' || !isCurrent) return;
+        console.error('Error loading archived predictions:', err);
+        setArchivedError(err.message);
+        setArchivedData(null);
+      } finally {
         if (isCurrent) setLoadingArchived(false);
-      });
+      }
+    };
 
+    loadArchived();
     return () => {
       isCurrent = false;
+      controller.abort();
     };
   }, [selectedTicker, selectedModel, selectedFold]);
 
@@ -205,46 +354,11 @@ export default function PredictionResearchTab({
     setPrediction(null);
     setDecision(null);
 
-    try {
-      const predRes = await fetch('/api/models/predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticker: selectedTicker,
-          as_of_date: asOfDate ? asOfDate.trim() : undefined,
-          model_id: runtimeModelId,
-        }),
-      });
-      const predData = await predRes.json();
-      setPrediction(predData);
-
-      if (!predRes.ok && predData.detail) {
-        setRuntimeError(typeof predData.detail === 'string' ? predData.detail : JSON.stringify(predData.detail));
-      } else if (predData.status === 'failed') {
-        setRuntimeError(predData.message || 'Pipeline execution failed at one or more layers.');
-      }
-    } catch (err) {
-      console.error('Error executing runtime inference:', err);
-      setPrediction(null);
-      setRuntimeError(`Runtime inference execution failed: ${err.message || 'Connection error'}`);
-    }
-
-    try {
-      const decRes = await fetch('/api/models/decision', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticker: selectedTicker,
-          as_of_date: asOfDate ? asOfDate.trim() : undefined,
-        }),
-      });
-      if (decRes.ok) {
-        const decData = await decRes.json();
-        setDecision(decData);
-      }
-    } catch (decErr) {
-      console.warn('Decision endpoint omitted or failed:', decErr);
-    } finally {
+    const result = await executeRuntimeRequests(selectedTicker, effectiveDate, runtimeModelId);
+    if (!result.aborted) {
+      setPrediction(result.predData);
+      setDecision(result.decData);
+      setRuntimeError(result.errMessage || '');
       setLoadingRuntime(false);
     }
   };
@@ -256,49 +370,25 @@ export default function PredictionResearchTab({
     setPrediction(null);
     setDecision(null);
 
-    try {
-      const predRes = await fetch('/api/models/predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticker: 'AA',
-          as_of_date: asOfDate ? asOfDate.trim() : undefined,
-          model_id: runtimeModelId,
-        }),
-      });
-      const predData = await predRes.json();
-      setPrediction(predData);
-
-      if (predData.status === 'failed') {
-        setRuntimeError(predData.message || 'Excluded company guardrail triggered.');
-      }
-    } catch (err) {
-      console.error('Error testing excluded company AA:', err);
-      setPrediction(null);
-      setRuntimeError(`Guardrail check failed: ${err.message || 'Connection error'}`);
-    }
-
-    try {
-      const decRes = await fetch('/api/models/decision', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticker: 'AA',
-          as_of_date: asOfDate ? asOfDate.trim() : undefined,
-        }),
-      });
-      if (decRes.ok) {
-        const decData = await decRes.json();
-        setDecision(decData);
-      }
-    } catch (decErr) {
-      console.warn('Decision call failed on AA:', decErr);
-    } finally {
+    const result = await executeRuntimeRequests('AA', effectiveDate, runtimeModelId);
+    if (!result.aborted) {
+      setPrediction(result.predData);
+      setDecision(result.decData);
+      setRuntimeError(result.errMessage || '');
       setLoadingRuntime(false);
     }
   };
 
   const isPrototype = ['AAPL', 'JPM', 'GOOG', 'TSLA'].includes(selectedTicker);
+  const traceSummary = extractRuntimeTraceSummary(prediction);
+  const decisionAlignment = describeDecisionFunnelAlignment(runtimeModelId);
+  const activeAvailableDates =
+    dateState.ticker === selectedTicker ? dateState.availableDates : [];
+  const isSelectedDateOutsidePhase8 =
+    Boolean(effectiveDate) &&
+    activeAvailableDates.length > 0 &&
+    ISO_DATE_RE.test(effectiveDate.trim()) &&
+    !activeAvailableDates.includes(effectiveDate.trim());
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -376,9 +466,9 @@ export default function PredictionResearchTab({
               }}
               id="select-runtime-model"
             >
-              <option value="m_market_only">Model 1: Market-Only Ridge Baseline (17 technical features) [Fresh Runtime Supported]</option>
-              <option value="m_financial_specialist">Model 2: Financial Reports Specialist (15 XBRL features) [Historical Archive Only]</option>
-              <option value="m_combined">Model 3: Combined Market + Financials (30 features) [Historical Archive Only]</option>
+              <option value="m_market_only">Model 1: Market-Only Ridge Baseline (17 technical features) [Fresh Runtime Prototype]</option>
+              <option value="m_financial_specialist">Model 2: Financial Reports Specialist (17 Phase 8R.2 XBRL features) [Historical Archive Only]</option>
+              <option value="m_combined">Model 3: Combined Market + Financials (32 Phase 8R.2 features) [Historical Archive Only]</option>
             </select>
           </div>
 
@@ -386,23 +476,52 @@ export default function PredictionResearchTab({
             <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', textTransform: 'uppercase' }}>
               Decision Session (T Close)
             </label>
-            <input
-              type="text"
-              className="font-mono"
-              value={asOfDate}
-              onChange={(e) => setAsOfDate(e.target.value)}
-              placeholder="YYYY-MM-DD"
-              style={{
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border-medium)',
-                borderRadius: 'var(--radius-sm)',
-                color: 'var(--text-primary)',
-                padding: '6px 10px',
-                fontSize: '12px',
-                width: '130px',
-              }}
-              id="input-decision-date"
-            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <input
+                type="text"
+                list="phase8-available-dates"
+                className="font-mono"
+                value={effectiveDate}
+                onChange={(e) => setUserDateState({ ticker: selectedTicker, date: e.target.value, hasEdited: true })}
+                placeholder="YYYY-MM-DD"
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: `1px solid ${isSelectedDateOutsidePhase8 ? 'var(--accent-amber)' : 'var(--border-medium)'}`,
+                  borderRadius: 'var(--radius-sm)',
+                  color: 'var(--text-primary)',
+                  padding: '6px 10px',
+                  fontSize: '12px',
+                  width: '130px',
+                }}
+                id="input-decision-date"
+              />
+              {activeAvailableDates.length > 0 && (
+                <datalist id="phase8-available-dates">
+                  {activeAvailableDates.slice(-40).map((d) => (
+                    <option key={d} value={d} />
+                  ))}
+                </datalist>
+              )}
+              {dateState.latestDate && dateState.ticker === selectedTicker && effectiveDate !== dateState.latestDate && (
+                <button
+                  type="button"
+                  className="chart-toggle-btn"
+                  onClick={() => setUserDateState({ ticker: selectedTicker, date: dateState.latestDate, hasEdited: true })}
+                  style={{ fontSize: '10px', padding: '5px 8px' }}
+                  id="btn-use-latest-valid-date"
+                  title={`Reset to latest Phase 8R.2 observation (${dateState.latestDate})`}
+                >
+                  Latest ({dateState.latestDate})
+                </button>
+              )}
+            </div>
+            {dateState.ticker === selectedTicker && dateState.earliestDate && dateState.latestDate && (
+              <div className="font-mono" style={{ fontSize: '10px', color: isSelectedDateOutsidePhase8 ? 'var(--accent-amber)' : 'var(--text-dim)', marginTop: '3px' }} id="decision-date-bounds-note">
+                {isSelectedDateOutsidePhase8
+                  ? `Date outside Phase 8R.2 observations (${dateState.earliestDate}..${dateState.latestDate})`
+                  : `Phase 8R.2 Valid: ${dateState.earliestDate} → ${dateState.latestDate}`}
+              </div>
+            )}
           </div>
 
           <div style={{ alignSelf: 'flex-end' }}>
@@ -519,11 +638,15 @@ export default function PredictionResearchTab({
                   <span className="font-mono">{prediction.model_id}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Model Version:</span>
+                  <span className="font-mono" id="prediction-model-version">{traceSummary?.modelVersion || 'Unspecified'}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Estimator Class:</span>
                   <span className="font-mono" style={{ color: prediction.inference_type === 'fresh_runtime_inference' ? 'var(--accent-amber)' : 'var(--accent-purple, #a855f7)' }}>
                     {prediction.inference_type === 'fresh_runtime_inference'
-                      ? 'In-Memory Prototype Estimator (Startup Fold 3 Slice)'
-                      : 'Historical Research Archive Record'}
+                      ? 'In-Memory Prototype Estimator (Startup Fold 3 Slice — Not Production Approved)'
+                      : 'Phase 8R.2 Historical Research Archive Record'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -537,14 +660,81 @@ export default function PredictionResearchTab({
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>Decision Timestamp:</span>
+                  <span style={{ color: 'var(--text-muted)' }}>Exchange Session / Decision Cutoff:</span>
+                  <span className="font-mono" id="prediction-calendar-context">{traceSummary?.calendarLabel}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Decision Cutoff (UTC):</span>
                   <span className="font-mono">{prediction.as_of_timestamp}</span>
                 </div>
+                {traceSummary?.predictionTimestamp && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>Execution Timestamp (UTC):</span>
+                    <span className="font-mono" id="prediction-execution-timestamp">{traceSummary.predictionTimestamp}</span>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Entity Identifier:</span>
                   <span className="font-mono">{prediction.ticker} ({prediction.company_id || 'N/A'})</span>
                 </div>
               </div>
+
+              {traceSummary?.freshness && (
+                <div style={{ marginTop: '10px', padding: '8px 10px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '11px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }} id="runtime-freshness-grid">
+                  <div>
+                    <span style={{ color: 'var(--text-dim)' }}>Market Latest Date:</span>{' '}
+                    <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
+                      {traceSummary.freshness.market_latest_date || 'Unavailable'}
+                    </span>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--text-dim)' }}>SEC Latest Acceptance:</span>{' '}
+                    <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
+                      {traceSummary.freshness.sec_latest_acceptance_timestamp || (traceSummary.freshness.sec_financial_facts_used === false ? 'Not Used (M_MKT)' : 'Unavailable')}
+                    </span>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--text-dim)' }}>Filing Age / Missing Fin:</span>{' '}
+                    <span className="font-mono" style={{ color: traceSummary.freshness.is_stale_180 ? 'var(--accent-amber)' : 'var(--text-primary)' }}>
+                      {traceSummary.freshness.filing_age_days !== null && traceSummary.freshness.filing_age_days !== undefined
+                        ? `${traceSummary.freshness.filing_age_days}d`
+                        : 'N/A'}
+                      {traceSummary.freshness.missing_financial_features !== undefined
+                        ? ` (${traceSummary.freshness.missing_financial_features} missing)`
+                        : ''}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {traceSummary?.warnings && traceSummary.warnings.length > 0 && (
+                <div style={{ marginTop: '10px', padding: '8px 10px', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 'var(--radius-sm)', fontSize: '11px', color: 'var(--accent-amber)' }} id="runtime-warnings-box">
+                  <strong>Freshness &amp; Scope Warnings:</strong>
+                  <ul style={{ margin: '4px 0 0 16px' }}>
+                    {traceSummary.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {traceSummary?.components && (
+                <div style={{ marginTop: '10px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', fontSize: '11px' }} id="three-component-status-grid">
+                  {Object.entries(traceSummary.components).map(([compKey, compInfo]) => (
+                    <div key={compKey} style={{ padding: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)', textTransform: 'capitalize' }}>
+                        {compKey.replace(/_/g, ' ')}
+                      </div>
+                      <div className="font-mono" style={{ fontSize: '10px', color: compInfo.utilized ? 'var(--accent-green)' : 'var(--accent-amber)', marginTop: '2px' }}>
+                        {compInfo.status} ({compInfo.utilized ? 'Active' : 'Not Used / Unavailable'})
+                      </div>
+                      <div style={{ fontSize: '10px', color: 'var(--text-dim)', marginTop: '2px', lineHeight: 1.35 }}>
+                        {compInfo.note}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="card" style={{ gridColumn: 'span 5' }}>
@@ -594,7 +784,11 @@ export default function PredictionResearchTab({
               </ul>
             )}
             <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
-              &rarr; Retrospective out-of-sample forward-return predictions for <strong>{selectedTicker}</strong> are available from the <strong>Phase 5K Historical Research Archive</strong> below.
+              &rarr; Retrospective out-of-sample forward-return predictions for <strong>{selectedTicker}</strong> are served in the <strong>Phase 5K Historical Research Archive</strong>{' '}
+              {phase8Data?.total_records > 0
+                ? <>and the <strong>Phase 8R.2 Financial Reports Archive ({phase8Data.total_records} rows)</strong> </>
+                : '(no Phase 8R.2 rows for this ticker) '}
+              below (runtime endpoints remain scoped strictly to the 4 prototype companies).
             </div>
           </div>
         )}
@@ -872,14 +1066,16 @@ export default function PredictionResearchTab({
           </span>
         </div>
 
-        {/* Phase 8 Research Finding Banner */}
+        {/* Phase 8R.2 Research Finding Banner */}
         <div style={{ background: 'rgba(6, 182, 212, 0.08)', border: '1px solid rgba(6, 182, 212, 0.25)', padding: '8px 12px', borderRadius: 'var(--radius-sm)', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '12px' }}>
-          <strong>RESEARCH FORECAST SEMANTICS:</strong> Out-of-sample forward return predictions for <strong style={{ color: 'var(--text-primary)' }}>{selectedTicker}</strong> across{' '}
+          <strong>PHASE 8R.2 RESEARCH FORECAST SEMANTICS:</strong> Out-of-sample forward return predictions for <strong style={{ color: 'var(--text-primary)' }}>{selectedTicker}</strong> across{' '}
           <strong style={{ color: 'var(--accent-blue)' }}>M_MKT</strong> (15 market technical features),{' '}
-          <strong style={{ color: 'var(--accent-cyan)' }}>M_FIN</strong> (15 point-in-time SEC XBRL features), and{' '}
-          <strong style={{ color: 'var(--accent-purple, #a855f7)' }}>M_COMB</strong> (30 combined features).{' '}
-          All predictions reflect strict walk-forward (2020–2021) and holdout (2022–2023) Ridge models with 5-session purge gaps.{' '}
-          <span style={{ color: 'var(--accent-amber)' }}>Independent holdout evaluation demonstrated statistically zero incremental predictive power (p = 0.3468). Not live trading advice.</span>
+          <strong style={{ color: 'var(--accent-cyan)' }}>M_FIN</strong> ({phase8Data?.financial_feature_names?.length || 17} remediated SEC XBRL features), and{' '}
+          <strong style={{ color: 'var(--accent-purple, #a855f7)' }}>M_COMB</strong> ({15 + (phase8Data?.financial_feature_names?.length || 17)} combined features).{' '}
+          All predictions reflect strict walk-forward (2020–2021) and reused benchmark (2022–2023) Ridge models with 5-session purge gaps.{' '}
+          <span style={{ color: 'var(--accent-amber)' }}>
+            {phase8Data?.limitations?.[1] || 'Reused 2022–2023 benchmark demonstrated statistically insignificant incremental predictive power over market baseline. Not live trading advice.'}
+          </span>
         </div>
 
         {/* Point-in-Time Financial Feature Diagnostics (if date is selected and PIT facts exist) */}
@@ -887,10 +1083,10 @@ export default function PredictionResearchTab({
           <div style={{ marginBottom: '16px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
               <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent-cyan)' }}>
-                Point-in-Time SEC XBRL Financial Diagnostics (Session {asOfDate})
+                Point-in-Time SEC XBRL Financial Diagnostics (Session {effectiveDate || 'All'}) — 17 Phase 8R.2 Features
               </span>
               <span className="badge-tag badge-status" style={{ fontSize: '10px' }}>
-                Filing Age: {phase8Data.point_in_time_features.fin_filing_age_days !== null ? `${phase8Data.point_in_time_features.fin_filing_age_days} days` : 'N/A'}
+                Filing Age (fin_filing_age_days): {phase8Data.point_in_time_features.fin_filing_age_days !== null ? `${phase8Data.point_in_time_features.fin_filing_age_days} days` : 'N/A'}
               </span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', fontSize: '11px' }}>
@@ -925,15 +1121,27 @@ export default function PredictionResearchTab({
                 </div>
               </div>
               <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
-                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Debt to Assets</div>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>LT Debt to Assets</div>
                 <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                  {phase8Data.point_in_time_features.fin_debt_to_assets !== null ? `${(phase8Data.point_in_time_features.fin_debt_to_assets * 100).toFixed(2)}%` : 'N/A'}
+                  {phase8Data.point_in_time_features.fin_debt_to_assets !== null && phase8Data.point_in_time_features.fin_debt_to_assets !== undefined ? `${(phase8Data.point_in_time_features.fin_debt_to_assets * 100).toFixed(2)}%` : 'N/A'}
                 </div>
               </div>
               <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
-                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Debt to Equity</div>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>LT Debt to Equity</div>
                 <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                  {phase8Data.point_in_time_features.fin_debt_to_equity !== null ? phase8Data.point_in_time_features.fin_debt_to_equity.toFixed(2) : 'N/A'}
+                  {phase8Data.point_in_time_features.fin_debt_to_equity !== null && phase8Data.point_in_time_features.fin_debt_to_equity !== undefined ? phase8Data.point_in_time_features.fin_debt_to_equity.toFixed(2) : 'N/A'}
+                </div>
+              </div>
+              <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Liabilities to Assets</div>
+                <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {phase8Data.point_in_time_features.fin_liabilities_to_assets !== null && phase8Data.point_in_time_features.fin_liabilities_to_assets !== undefined ? `${(phase8Data.point_in_time_features.fin_liabilities_to_assets * 100).toFixed(2)}%` : 'N/A'}
+                </div>
+              </div>
+              <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Liabilities to Equity</div>
+                <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {phase8Data.point_in_time_features.fin_liabilities_to_equity !== null && phase8Data.point_in_time_features.fin_liabilities_to_equity !== undefined ? phase8Data.point_in_time_features.fin_liabilities_to_equity.toFixed(2) : 'N/A'}
                 </div>
               </div>
               <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
@@ -961,9 +1169,21 @@ export default function PredictionResearchTab({
                 </div>
               </div>
               <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>OCF / Net Income</div>
+                <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {phase8Data.point_in_time_features.fin_ocf_to_net_income !== null && phase8Data.point_in_time_features.fin_ocf_to_net_income !== undefined ? phase8Data.point_in_time_features.fin_ocf_to_net_income.toFixed(2) : 'N/A'}
+                </div>
+              </div>
+              <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
                 <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Sloan Accruals</div>
                 <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                   {phase8Data.point_in_time_features.fin_accruals !== null ? phase8Data.point_in_time_features.fin_accruals.toFixed(4) : 'N/A'}
+                </div>
+              </div>
+              <div style={{ padding: '6px 8px', background: 'var(--bg-card)', borderRadius: 'var(--radius-xs)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ color: 'var(--text-dim)', fontSize: '10px' }}>Earnings Yield (Ann. EPS)</div>
+                <div className="font-mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {phase8Data.point_in_time_features.fin_earnings_yield !== null && phase8Data.point_in_time_features.fin_earnings_yield !== undefined ? `${(phase8Data.point_in_time_features.fin_earnings_yield * 100).toFixed(2)}%` : 'N/A'}
                 </div>
               </div>
             </div>
@@ -979,11 +1199,27 @@ export default function PredictionResearchTab({
             Failed to load Phase 8 predictions: {phase8Error}
           </div>
         ) : !phase8Data || phase8Data.predictions.length === 0 ? (
-          <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
-            <p>No Phase 8 research predictions available for {selectedTicker} in the queried window.</p>
-            <p style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>
-              Observations are present for the 290 verified research companies from 2020-01-08 to 2023-12-20.
+          <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }} id="phase8-empty-state">
+            <p>
+              No Phase 8R.2 research predictions available for <strong>{selectedTicker}</strong>
+              {effectiveDate ? ` on date ${effectiveDate}` : ' in the queried window'}.
             </p>
+            <p style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>
+              {phase8Data?.earliest_date && phase8Data?.latest_date
+                ? `Valid Phase 8R.2 observations for ${selectedTicker} span ${phase8Data.earliest_date} to ${phase8Data.latest_date}.`
+                : 'No historical Phase 8R.2 prediction rows exist for this ticker in the verified archive.'}
+            </p>
+            {phase8Data?.latest_date && effectiveDate !== phase8Data.latest_date && (
+              <button
+                type="button"
+                className="chart-toggle-btn active"
+                onClick={() => setUserDateState({ ticker: selectedTicker, date: phase8Data.latest_date, hasEdited: true })}
+                style={{ marginTop: '10px', fontSize: '11px' }}
+                id="btn-jump-valid-phase8-date"
+              >
+                Load Latest Available Observation ({phase8Data.latest_date})
+              </button>
+            )}
           </div>
         ) : (
           <div style={{ overflowX: 'auto', maxHeight: '400px' }}>
@@ -995,8 +1231,8 @@ export default function PredictionResearchTab({
                   <th>Realized Raw Return</th>
                   <th>Realized Excess Target</th>
                   <th>M_MKT Forecast (15 Mkt)</th>
-                  <th>M_FIN Forecast (15 Fin)</th>
-                  <th>M_COMB Forecast (30 Comb)</th>
+                  <th>M_FIN Forecast ({phase8Data?.financial_feature_names?.length || 17} Fin)</th>
+                  <th>M_COMB Forecast ({15 + (phase8Data?.financial_feature_names?.length || 17)} Comb)</th>
                   <th>Δ (COMB − MKT)</th>
                 </tr>
               </thead>
@@ -1010,7 +1246,7 @@ export default function PredictionResearchTab({
                       <td className="font-mono">{p.trading_date}</td>
                       <td>
                         <span className={`badge-tag ${p.split === 'holdout' ? 'badge-status' : 'badge-experimental'}`} style={{ fontSize: '10px' }}>
-                          {p.split === 'holdout' ? 'Holdout (2022-23)' : `Dev Fold ${p.fold}`}
+                          {p.split === 'holdout' ? 'Reused Benchmark (2022-23)' : `Dev Fold ${p.fold}`}
                         </span>
                       </td>
                       <td className="font-mono" style={{ color: p.target_raw >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>
@@ -1055,16 +1291,22 @@ export default function PredictionResearchTab({
           SECTION C: PHASE 5G / 5L DECISION FUNNEL & RISK GATES
           ========================================================================= */}
       {decision && (
-        <div className="card" style={{ borderTop: '3px solid ' + (decision.signal === 'BUY' ? 'var(--accent-green)' : decision.signal === 'SELL' ? 'var(--accent-red)' : 'var(--accent-amber)') }}>
+        <div className="card" style={{ borderTop: '3px solid ' + (decision.signal === 'BUY' ? 'var(--accent-green)' : decision.signal === 'SELL' ? 'var(--accent-red)' : 'var(--accent-amber)') }} id="decision-funnel-card">
           <div className="card-header">
             <span className="card-title">
               <ShieldAlert size={14} style={{ color: decision.signal === 'BUY' ? 'var(--accent-green)' : decision.signal === 'SELL' ? 'var(--accent-red)' : 'var(--accent-amber)' }} />
-              <span>Phase 5G Decision & Risk Funnel (8-Stage Institutional Gating)</span>
+              <span id="decision-funnel-title">{decisionAlignment.title}</span>
             </span>
             <span className={`badge-tag ${decision.signal === 'BUY' ? 'badge-status' : decision.signal === 'SELL' ? 'badge-experimental' : 'badge-offline'}`}>
-              Candidate Signal: {decision.signal}
+              {decisionAlignment.isMarketOnlySelected ? `Candidate Signal: ${decision.signal}` : `Market-Only Policy: ${decision.signal}`}
             </span>
           </div>
+
+          {!decisionAlignment.isMarketOnlySelected && (
+            <div style={{ marginBottom: '12px', padding: '8px 12px', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: 'var(--radius-sm)', fontSize: '11px', color: 'var(--accent-amber)' }} id="decision-funnel-model-mismatch-note">
+              <strong>Policy Scope Notice:</strong> {decisionAlignment.mismatchNotice}
+            </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '16px' }}>
             <div style={{ background: 'var(--bg-surface)', padding: '12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>

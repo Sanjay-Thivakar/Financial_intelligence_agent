@@ -126,6 +126,12 @@ class PredictionResponse(BaseModel):
     message: str
     limitations: List[str] = Field(default_factory=list)
     is_experimental: bool = True
+    model_version: Optional[str] = None
+    prediction_timestamp: Optional[str] = None
+    calendar_context: Optional[Dict[str, Any]] = None
+    data_freshness: Optional[Dict[str, Any]] = None
+    warnings: List[str] = Field(default_factory=list)
+    component_statuses: Optional[Dict[str, Any]] = None
     pipeline_stages: List[PipelineStageExecution] = Field(default_factory=list)
     total_execution_ms: Optional[float] = None
 
@@ -477,6 +483,9 @@ class Phase8ModelResearchResponse(BaseModel):
     economic_friction_results: Dict[str, Any] = Field(default_factory=dict)
     verdict: str
     governance_notes: List[str] = Field(default_factory=list)
+    source_artifact: Optional[str] = None
+    dataset_manifest: Optional[Dict[str, Any]] = None
+    research_extensions: Optional[Dict[str, Any]] = None
 
 
 class Phase8PredictionRecord(BaseModel):
@@ -501,15 +510,19 @@ class CompanyPhase8PredictionsResponse(BaseModel):
     total_records: int
     returned_records: int
     available_models: List[str] = Field(default_factory=lambda: ["m_market_only", "m_financial_specialist", "m_combined"])
+    financial_feature_names: List[str] = Field(default_factory=list)
+    available_dates: List[str] = Field(default_factory=list)
+    source_artifacts: List[str] = Field(default_factory=list)
     earliest_date: Optional[str] = None
     latest_date: Optional[str] = None
     point_in_time_features: Optional[Dict[str, Any]] = None
     predictions: List[Phase8PredictionRecord] = Field(default_factory=list)
     disclaimer: str = (
-        "Phase 8 Financial Reports research archive (2020–2023). Predictions reflect strict "
-        "walk-forward and holdout out-of-sample Ridge regression models with 5-session purge gaps. "
-        "Target is 5-session sector-neutral excess return. Evaluation demonstrated statistically zero "
-        "incremental predictive power (holdout delta p = 0.3468, specialist p = 0.8893). Not investment advice or live runtime inference."
+        "Phase 8R.2 Remediated Financial Reports research archive (2020-2023). Predictions reflect strict "
+        "walk-forward and reused 2022-2023 benchmark out-of-sample Ridge regression models with 5-session purge gaps "
+        "and 17 corrected point-in-time SEC XBRL features. Target is 5-session sector-neutral excess return. "
+        "Evaluation demonstrated statistically insignificant incremental predictive power over market baseline "
+        "(benchmark delta mean IC = -0.0052, HAC p = 0.2105; specialist p = 0.9881). Not investment advice or live trading."
     )
     limitations: List[str] = Field(default_factory=list)
 
