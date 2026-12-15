@@ -124,15 +124,15 @@ def test_point_in_time_cutoffs_and_restatements():
 
 
 def test_observation_count_exact_reconciliation():
-    """Verifies exact reconciliation of the 77,784 un-evaluated observation gap."""
+    """Verifies exact reconciliation of the Phase 8R.2 remediated evaluation panel and historical archives."""
     df_panel = pd.read_parquet(DATASET_PATH)
     df_eval = df_panel[df_panel["eval_eligible_matched"] == True].copy()
     n_matched = len(df_eval)
-    assert n_matched == 309321
+    assert n_matched == 305924
 
     # 1. 2019 Initial training fold
     n_2019 = len(df_eval[df_eval["trading_date"] <= "2019-12-31"])
-    assert n_2019 == 72063
+    assert n_2019 == 71307
 
     # 2. 5 Purge gaps
     p1 = len(df_eval[(df_eval["trading_date"] >= "2020-01-02") & (df_eval["trading_date"] <= "2020-01-07")])
@@ -141,19 +141,25 @@ def test_observation_count_exact_reconciliation():
     p4 = len(df_eval[(df_eval["trading_date"] >= "2021-07-01") & (df_eval["trading_date"] <= "2021-07-08")])
     ph = len(df_eval[(df_eval["trading_date"] >= "2022-01-03") & (df_eval["trading_date"] <= "2022-01-07")])
     total_purged = p1 + p2 + p3 + p4 + ph
-    assert total_purged == 5721
+    assert total_purged == 5649
 
     # Total un-evaluated
-    assert n_2019 + total_purged == 77784
+    assert n_2019 + total_purged == 76956
 
-    # Evaluated OOS
+    # Evaluated OOS (Phase 8R.2 outputs)
+    r2_dev_path = PROJECT_ROOT / "data" / "processed" / "research" / "phase8" / "phase8r2_predictions_development.parquet"
+    r2_ho_path = PROJECT_ROOT / "data" / "processed" / "research" / "phase8" / "phase8r2_predictions_final_holdout.parquet"
+    df_r2_dev = pd.read_parquet(r2_dev_path)
+    df_r2_ho = pd.read_parquet(r2_ho_path)
+    assert len(df_r2_dev) == 116439
+    assert len(df_r2_ho) == 112529
+    assert len(df_r2_dev) + len(df_r2_ho) + 76956 == n_matched
+
+    # Historical Phase 8 archive files remain untouched
     df_dev_preds = pd.read_parquet(DEV_PREDS_PATH)
     df_holdout_preds = pd.read_parquet(HOLDOUT_PREDS_PATH)
     assert len(df_dev_preds) == 117988
     assert len(df_holdout_preds) == 113549
-
-    # Master identity check
-    assert len(df_dev_preds) + len(df_holdout_preds) + 77784 == n_matched
 
 
 def test_metric_reproducibility_from_saved_predictions():

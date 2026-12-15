@@ -77,12 +77,15 @@ def run_phase8_dataset_construction():
         (df_merged["fin_has_filing"] == True) & 
         (df_merged["fin_is_stale_180"] == False)
     )
-    # Complete-case core financial flag: fresh + non-null key ratios (net_margin, roa, debt_to_assets)
+    # Complete-case core financial flag: fresh + non-null key ratios (net_margin, roa, liabilities_to_assets)
+    # Note: Phase 8R.2 separates genuine debt (fin_debt_to_assets) from total liabilities
+    # (fin_liabilities_to_assets). Using fin_liabilities_to_assets preserves core cohort continuity
+    # for zero-debt / financial institutions while keeping fin_debt_to_assets honest (NaN if absent).
     core_financials_valid = (
         df_merged["fin_fresh_180"] &
         df_merged["fin_net_margin"].notna() &
         df_merged["fin_roa"].notna() &
-        df_merged["fin_debt_to_assets"].notna()
+        df_merged["fin_liabilities_to_assets"].notna()
     )
     df_merged["fin_core_valid"] = core_financials_valid
 
@@ -90,6 +93,14 @@ def run_phase8_dataset_construction():
     df_merged["eval_eligible_matched"] = (
         (df_merged["target_forward_return_5d_valid"] == True) &
         df_merged["fin_core_valid"]
+    )
+
+    # Phase 8R.2 Anti-Staleness & PIT Sanity Guards: prevent frozen filing-age regression
+    valid_ages = df_merged.loc[df_merged["fin_has_filing"] == True, "fin_filing_age_days"]
+    assert not valid_ages.empty, "No valid filing ages computed!"
+    assert float(valid_ages.min()) >= 0.0, f"Lookahead violation: min filing age {valid_ages.min()} < 0"
+    assert float(valid_ages.median()) >= 20.0, (
+        f"Stale filing-age regression detected: median age {valid_ages.median():.2f}d < 20d!"
     )
 
     print("\n--- Coverage and Staleness Summary ---")
@@ -107,26 +118,27 @@ def run_phase8_dataset_construction():
     fin_feature_list = [
         "fin_gross_margin", "fin_operating_margin", "fin_net_margin",
         "fin_roa", "fin_roe", "fin_debt_to_assets", "fin_debt_to_equity",
+        "fin_liabilities_to_assets", "fin_liabilities_to_equity",
         "fin_current_ratio", "fin_cash_to_assets", "fin_ocf_to_assets",
         "fin_fcf_to_assets", "fin_ocf_to_net_income", "fin_accruals",
-        "fin_earnings_yield"
+        "fin_earnings_yield",
     ]
     for f in fin_feature_list:
         n_missing = int(df_merged[f].isna().sum())
         pct_missing = (n_missing / n_panel_orig) * 100.0
-        print(f"  {f:<25}: {n_missing:,} missing ({pct_missing:.2f}%)")
+        print(f"  {f:<27}: {n_missing:,} missing ({pct_missing:.2f}%)")
 
     # 6. Save Dataset
     dataset_out_path = OUTPUT_DIR / "phase8_point_in_time_dataset.parquet"
-    print(f"\nSaving Phase 8 dataset to {dataset_out_path}...")
+    print(f"\nSaving Phase 8R.2 dataset to {dataset_out_path}...")
     df_merged.to_parquet(dataset_out_path, index=False)
     file_size_mb = os.path.getsize(dataset_out_path) / (1024 * 1024)
     file_sha = compute_sha256(dataset_out_path)
     print(f"Saved {len(df_merged):,} rows ({file_size_mb:.2f} MB). SHA-256: {file_sha}")
 
-    # 7. Generate Machine-Readable Manifest
+    # 7. Generate Machine-Readable Manifest (preserve historical phase8_dataset_manifest.json)
     manifest = {
-        "phase": "Phase 8E",
+        "phase": "Phase 8R.2",
         "created_at_utc": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "dataset_path": str(dataset_out_path.relative_to(PROJECT_ROOT)),
         "dataset_sha256": file_sha,
@@ -140,10 +152,17 @@ def run_phase8_dataset_construction():
         "unique_companies": int(df_merged["company_id"].nunique()),
         "unique_tickers": int(df_merged["ticker"].nunique()),
         "financial_features": fin_feature_list,
+        "filing_age_summary": {
+            "mean_days": round(float(valid_ages.mean()), 2),
+            "median_days": round(float(valid_ages.median()), 2),
+            "p95_days": round(float(valid_ages.quantile(0.95)), 2),
+            "max_days": round(float(valid_ages.max()), 2),
+            "pct_exceeding_180d": round(float((valid_ages > 180.0).mean() * 100.0), 4),
+        },
         "staleness_threshold_days": 180,
     }
 
-    manifest_path = OUTPUT_DIR / "phase8_dataset_manifest.json"
+    manifest_path = OUTPUT_DIR / "phase8r2_dataset_manifest.json"
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
     print(f"Saved dataset manifest to {manifest_path.relative_to(PROJECT_ROOT)}")

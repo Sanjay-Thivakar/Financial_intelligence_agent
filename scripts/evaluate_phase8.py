@@ -294,6 +294,7 @@ def run_phase8_evaluation():
     financial_features = [
         "fin_gross_margin", "fin_operating_margin", "fin_net_margin",
         "fin_roa", "fin_roe", "fin_debt_to_assets", "fin_debt_to_equity",
+        "fin_liabilities_to_assets", "fin_liabilities_to_equity",
         "fin_current_ratio", "fin_cash_to_assets", "fin_ocf_to_assets",
         "fin_fcf_to_assets", "fin_ocf_to_net_income", "fin_accruals",
         "fin_earnings_yield", "fin_filing_age_days",
@@ -402,8 +403,8 @@ def run_phase8_evaluation():
     print(f"\n  [DEV] Incremental Gain (Combined - Market Baseline):")
     print(f"    Delta Mean IC = {delta_dev['delta_mean_ic']:+.5f} | HAC t = {delta_dev['delta_hac_tstat']:+.2f} | HAC p-value = {delta_dev['delta_hac_pvalue']:.4f} | % Improved Days = {delta_dev['pct_improved_dates']:.1f}%")
 
-    # Save dev predictions
-    dev_pred_path = OUTPUT_DIR / "phase8_predictions_development.parquet"
+    # Save dev predictions (preserve original Phase 8 archive; write to phase8r2 prefix)
+    dev_pred_path = OUTPUT_DIR / "phase8r2_predictions_development.parquet"
     df_oos_dev.to_parquet(dev_pred_path, index=False)
     print(f"Saved development predictions to {dev_pred_path.relative_to(PROJECT_ROOT)}.")
 
@@ -482,23 +483,25 @@ def run_phase8_evaluation():
     print(f"  HAC p-value                  : {delta_holdout['delta_hac_pvalue']:.4f}")
     print(f"  % Trading Days Improved      : {delta_holdout['pct_improved_dates']:.1f}%")
 
-    # Save holdout predictions
-    holdout_pred_path = OUTPUT_DIR / "phase8_predictions_final_holdout.parquet"
+    # Save holdout predictions (preserve original Phase 8 archive; write to phase8r2 prefix)
+    holdout_pred_path = OUTPUT_DIR / "phase8r2_predictions_final_holdout.parquet"
     df_holdout_preds.to_parquet(holdout_pred_path, index=False)
     print(f"\nSaved final holdout predictions to {holdout_pred_path.relative_to(PROJECT_ROOT)}.")
 
     # Save Full Machine-Readable Experiment Results
     experiment_results = {
-        "phase": "Phase 8",
+        "phase": "Phase 8R.2",
         "created_at_utc": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "dataset_path": str(DATASET_PATH.relative_to(PROJECT_ROOT)),
         "matched_cohort_rows": len(df_eval),
+        "financial_feature_count": len(financial_features),
+        "financial_features": financial_features,
         "development_results": dev_results_by_model,
         "development_incremental_delta": delta_dev,
         "holdout_results": holdout_results,
     }
 
-    results_out_path = OUTPUT_DIR / "phase8_experiment_results.json"
+    results_out_path = OUTPUT_DIR / "phase8r2_experiment_results.json"
     with open(results_out_path, "w", encoding="utf-8") as f:
         json.dump(experiment_results, f, indent=2)
     print(f"Saved full experiment results to {results_out_path.relative_to(PROJECT_ROOT)}.")
